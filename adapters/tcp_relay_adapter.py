@@ -278,6 +278,24 @@ class TcpRelayAdapter(AdapterBase):
             return self._listen_host, self._actual_port
         return None, None
 
+    def get_stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self._is_running,
+                "packets_from_game": self.packets_from_game,
+                "packets_to_transport": self.packets_to_transport,
+                "packets_from_transport": self.packets_from_transport,
+                "packets_to_game": self.packets_to_game,
+                "bytes_from_game": self.bytes_from_game,
+                "bytes_to_transport": self.bytes_to_transport,
+                "bytes_from_transport": self.bytes_from_transport,
+                "bytes_to_game": self.bytes_to_game,
+                "active_connections": self.active_connections,
+                "target_connect_attempts": self.target_connect_attempts,
+                "target_connect_failures": self.target_connect_failures,
+                "last_error": self.last_error,
+            }
+
     def _run_loop(self) -> None:
         if sys.platform == "win32":
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -315,10 +333,12 @@ class TcpRelayAdapter(AdapterBase):
                     reuse_address=True,
                 )
             except Exception as exc:
-                self._start_error = RuntimeError(
+                bind_error = RuntimeError(
                     f"Failed to bind TCP relay listener to "
                     f"{self._listen_host}:{self._listen_port}: {exc}"
                 )
+                bind_error.__cause__ = exc
+                self._start_error = bind_error
                 self._ready_event.set()
                 return
             sockets = self._server.sockets

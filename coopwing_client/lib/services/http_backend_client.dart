@@ -8,6 +8,7 @@ import '../models/backend_api_models.dart';
 import '../models/backend_health.dart';
 import '../models/doctor_report.dart';
 import '../models/game_profile.dart';
+import '../models/nic_api_models.dart';
 import '../models/server_preset.dart';
 import 'backend_client.dart';
 
@@ -19,6 +20,13 @@ class HttpBackendClient implements BackendClient {
 
   static const offlineMessage =
       'Backend offline. It may be starting. Check logs/backend.log if the issue persists.';
+  static const timeoutMessage =
+      'Backend request timed out. Backend may still be running; refresh sessions/status before retrying.';
+  static const createSessionTimeout = Duration(seconds: 45);
+  static const joinSessionTimeout = Duration(seconds: 45);
+  static const stopSessionTimeout = Duration(seconds: 30);
+  static const nicReadTimeout = Duration(seconds: 15);
+  static const nicMutationTimeout = Duration(seconds: 45);
 
   final String baseUrl;
   final Duration _timeout;
@@ -55,6 +63,7 @@ class HttpBackendClient implements BackendClient {
         'force_relay': forceRelay,
         if (adapterConfig != null) 'adapter_config': adapterConfig.toJson(),
       },
+      timeout: createSessionTimeout,
     );
     return SessionInfo.fromJson(json);
   }
@@ -85,6 +94,7 @@ class HttpBackendClient implements BackendClient {
         if (gameServerPort != null) 'game_server_port': gameServerPort,
         if (adapterConfig != null) 'adapter_config': adapterConfig.toJson(),
       },
+      timeout: joinSessionTimeout,
     );
     return SessionInfo.fromJson(json);
   }
@@ -123,7 +133,12 @@ class HttpBackendClient implements BackendClient {
 
   @override
   Future<SessionInfo> stopSession(String sessionId) async {
-    final json = await _request('POST', '/sessions/$sessionId/stop', body: {});
+    final json = await _request(
+      'POST',
+      '/sessions/$sessionId/stop',
+      body: {},
+      timeout: stopSessionTimeout,
+    );
     return SessionInfo.fromJson(json);
   }
 
@@ -175,6 +190,125 @@ class HttpBackendClient implements BackendClient {
       body: {'pid': pid},
     );
     return ProcessPortScanResult.fromJson(json);
+  }
+
+  @override
+  Future<NicObservedState> getNicObservedState() async {
+    final json = await _request(
+      'GET',
+      '/api/nic/observed-state',
+      timeout: nicReadTimeout,
+    );
+    return NicObservedState.fromJson(json);
+  }
+
+  @override
+  Future<NicManagedState> getNicManagedState() async {
+    final json = await _request(
+      'GET',
+      '/api/nic/managed-state',
+      timeout: nicReadTimeout,
+    );
+    return NicManagedState.fromJson(json);
+  }
+
+  @override
+  Future<NicDryRunResult> previewNicChanges({
+    required String selectedAdapterGuid,
+    required String candidateSecondaryIpv4,
+    int? candidatePrefixLength,
+    bool crossSubnetOverrideEnabled = false,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/nic/dry-run',
+      body: {
+        'selected_adapter_guid': selectedAdapterGuid,
+        'candidate_secondary_ipv4': candidateSecondaryIpv4,
+        if (candidatePrefixLength != null)
+          'candidate_prefix_length': candidatePrefixLength,
+        'cross_subnet_override_enabled': crossSubnetOverrideEnabled,
+      },
+      timeout: nicReadTimeout,
+    );
+    return NicDryRunResult.fromJson(json);
+  }
+
+  @override
+  Future<NicAddSecondaryIpResult> addNicSecondaryIp({
+    required String selectedAdapterGuid,
+    required String candidateSecondaryIpv4,
+    int? candidatePrefixLength,
+    required bool explicitConfirmation,
+    String? confirmationText,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/nic/add-secondary-ip',
+      body: {
+        'selected_adapter_guid': selectedAdapterGuid,
+        'candidate_secondary_ipv4': candidateSecondaryIpv4,
+        if (candidatePrefixLength != null)
+          'candidate_prefix_length': candidatePrefixLength,
+        'explicit_confirmation': explicitConfirmation,
+        // Cross-subnet override is not supported in C2; always send false.
+        'cross_subnet_override_enabled': false,
+        if (confirmationText != null) 'confirmation_text': confirmationText,
+      },
+      timeout: nicMutationTimeout,
+    );
+    return NicAddSecondaryIpResult.fromJson(json);
+  }
+
+  @override
+  Future<NicEnableCoexistenceResult> enableNicCoexistence({
+    required String selectedAdapterGuid,
+    required bool explicitConfirmation,
+    int? expectedInterfaceIndex,
+    String? expectedCurrentState,
+    String? confirmationText,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/nic/enable-coexistence',
+      body: {
+        'selected_adapter_guid': selectedAdapterGuid,
+        'explicit_confirmation': explicitConfirmation,
+        if (expectedInterfaceIndex != null)
+          'expected_interface_index': expectedInterfaceIndex,
+        if (expectedCurrentState != null)
+          'expected_current_state': expectedCurrentState,
+        if (confirmationText != null) 'confirmation_text': confirmationText,
+      },
+      timeout: nicMutationTimeout,
+    );
+    return NicEnableCoexistenceResult.fromJson(json);
+  }
+
+  @override
+  Future<NicRestoreManagedResult> restoreNicManaged({
+    required String selectedAdapterGuid,
+    required bool explicitConfirmation,
+    bool restoreCoexistenceIfManaged = true,
+    int? expectedInterfaceIndex,
+    String? expectedManagedIp,
+    String? confirmationText,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/nic/restore-managed',
+      body: {
+        'selected_adapter_guid': selectedAdapterGuid,
+        'explicit_confirmation': explicitConfirmation,
+        'restore_coexistence_if_managed': restoreCoexistenceIfManaged,
+        if (expectedInterfaceIndex != null)
+          'expected_interface_index': expectedInterfaceIndex,
+        if (expectedManagedIp != null) 'expected_managed_ip': expectedManagedIp,
+        if (confirmationText != null) 'confirmation_text': confirmationText,
+      },
+      timeout: nicMutationTimeout,
+    );
+    return NicRestoreManagedResult.fromJson(json);
   }
 
   @override
@@ -297,10 +431,29 @@ class HttpBackendClient implements BackendClient {
     String method,
     String path, {
     Map<String, Object?>? body,
+    Duration? timeout,
   }) async {
     final uri = Uri.parse('$baseUrl$path');
+    final effectiveTimeout = timeout ?? _timeout;
+    final stopwatch = Stopwatch()..start();
+
+    Duration remainingTimeout() {
+      final remaining = effectiveTimeout - stopwatch.elapsed;
+      return remaining > Duration.zero ? remaining : Duration.zero;
+    }
+
     try {
-      final request = await _client.openUrl(method, uri).timeout(_timeout);
+      final HttpClientRequest request;
+      try {
+        request = await _client
+            .openUrl(method, uri)
+            .timeout(remainingTimeout());
+      } on TimeoutException {
+        throw const BackendError(
+          code: 'BACKEND_TIMEOUT',
+          message: timeoutMessage,
+        );
+      }
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (body != null) {
         final encoded = utf8.encode(jsonEncode(body));
@@ -312,8 +465,11 @@ class HttpBackendClient implements BackendClient {
         request.add(encoded);
       }
 
-      final response = await request.close().timeout(_timeout);
-      final responseBody = await utf8.decoder.bind(response).join();
+      final response = await request.close().timeout(remainingTimeout());
+      final responseBody = await utf8.decoder
+          .bind(response)
+          .join()
+          .timeout(remainingTimeout());
       final decoded = responseBody.isEmpty
           ? <String, Object?>{}
           : jsonDecode(responseBody);
@@ -335,8 +491,8 @@ class HttpBackendClient implements BackendClient {
       rethrow;
     } on TimeoutException {
       throw const BackendError(
-        code: 'BACKEND_OFFLINE',
-        message: offlineMessage,
+        code: 'BACKEND_TIMEOUT',
+        message: timeoutMessage,
       );
     } on SocketException {
       throw const BackendError(

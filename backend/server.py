@@ -17,7 +17,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from backend.game_profiles import (
@@ -25,6 +25,7 @@ from backend.game_profiles import (
     CreateGameRequest,
     GameProfileStore,
 )
+from backend.advertised_address import AdvertisedAddressBuilder
 from backend.lan_discovery import LanDiscovery, LanDiscoveryConfig
 from backend.models import (
     BackendError,
@@ -32,6 +33,30 @@ from backend.models import (
     LanDiscoveryStatusResponse,
     LanPeerDto,
 )
+from backend.nic_detector import (
+    NicDetector,
+    ObservedNetworkState,
+    SubprocessCommandRunner as NicSubprocessCommandRunner,
+)
+from backend.nic_planner import PlanRequest, plan as plan_nic_changes
+from backend.nic_applier import (
+    AddSecondaryIpRequest,
+    NicApplier,
+    default_mutation_runner as nic_default_mutation_runner,
+)
+from backend.nic_coexistence import (
+    CoexistenceEnabler,
+    EnableCoexistenceRequest,
+    default_mutation_runner as coexistence_default_mutation_runner,
+    default_permission_checker as coexistence_default_permission_checker,
+)
+from backend.nic_restorer import (
+    ManagedRestorer,
+    RestoreManagedRequest,
+    default_mutation_runner as restorer_default_mutation_runner,
+)
+from backend.nic_mutation_guard import NicMutationGuard
+from backend.nic_socket_smoke import NicSocketSmoke, SocketSmokeRequest
 from backend.process_port_detector import (
     ProcessPortDetectionError,
     ProcessPortDetector,
@@ -49,6 +74,12 @@ from secondary_ip_manager import (
 
 _START_TIME = time.time()
 _VERSION = "0.4.0"
+_UNMANAGED_SECONDARY_REASON = (
+    "secondary_ip_present_without_current_session_marker"
+)
+_UNMANAGED_COEXISTENCE_REASON = (
+    "dhcpstaticipcoexistence_enabled_without_current_session_marker"
+)
 
 
 def _make_error_dict(code: str, message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -61,6 +92,86 @@ def _make_error_dict(code: str, message: str, details: Optional[Dict[str, Any]] 
 def _default_instance_name() -> str:
     name = socket.gethostname().strip()
     return name or "Co-opWinG"
+
+
+def _unmanaged_secondary_candidates(
+    state: ObservedNetworkState,
+    managed_secondary: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return observed Secondary IPs not covered by the current-session marker."""
+    marker_guid = None
+    marker_ip = None
+    if managed_secondary is not None:
+        guid = managed_secondary.get("adapter_guid")
+        ip_address = managed_secondary.get("ip_address")
+        marker_guid = guid if isinstance(guid, str) and guid else None
+        marker_ip = (
+            ip_address
+            if isinstance(ip_address, str) and ip_address
+            else None
+        )
+
+    candidates = []
+    for adapter in state.adapters:
+        for secondary in adapter.existing_secondary_ipv4:
+            marker_matches = (
+                marker_guid is not None
+                and marker_ip is not None
+                and adapter.adapter_guid == marker_guid
+                and secondary.ip_address == marker_ip
+            )
+            if marker_matches:
+                continue
+            candidates.append({
+                "adapter_guid": adapter.adapter_guid,
+                "interface_index": adapter.interface_index,
+                "interface_alias": adapter.adapter_alias,
+                "ip_address": secondary.ip_address,
+                "prefix_length": secondary.prefix_length,
+                "skip_as_source": secondary.skip_as_source,
+                "reason": _UNMANAGED_SECONDARY_REASON,
+            })
+    return candidates
+
+
+def _unmanaged_coexistence_candidates(
+    state: ObservedNetworkState,
+    managed_coexistence: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return enabled coexistence settings without an exact session marker."""
+    marker_guid = None
+    marker_index = None
+    if managed_coexistence is not None:
+        guid = managed_coexistence.get("adapter_guid")
+        interface_index = managed_coexistence.get("interface_index")
+        marker_guid = guid if isinstance(guid, str) and guid else None
+        marker_index = (
+            interface_index
+            if isinstance(interface_index, int)
+            and not isinstance(interface_index, bool)
+            else None
+        )
+
+    candidates = []
+    for adapter in state.adapters:
+        if adapter.dhcpstaticipcoexistence_state != "enabled":
+            continue
+        marker_matches = (
+            marker_guid is not None
+            and marker_index is not None
+            and adapter.adapter_guid == marker_guid
+            and adapter.interface_index == marker_index
+        )
+        if marker_matches:
+            continue
+        candidates.append({
+            "adapter_guid": adapter.adapter_guid,
+            "interface_index": adapter.interface_index,
+            "interface_alias": adapter.adapter_alias,
+            "state": adapter.dhcpstaticipcoexistence_state,
+            "reason": _UNMANAGED_COEXISTENCE_REASON,
+        })
+    return candidates
 
 
 class _NoopSecondaryIpSystem(SecondaryIpSystem):
@@ -163,6 +274,17 @@ class _BackendHandler(BaseHTTPRequestHandler):
     lan_discovery: _LanDiscoveryService = None  # type: ignore[assignment]
     game_profiles: GameProfileStore = None  # type: ignore[assignment]
     process_port_detector: ProcessPortDetector = None  # type: ignore[assignment]
+    nic_detector: NicDetector = None  # type: ignore[assignment]
+    nic_applier: NicApplier = None  # type: ignore[assignment]
+    nic_coexistence_enabler: CoexistenceEnabler = None  # type: ignore[assignment]
+    nic_restorer: ManagedRestorer = None  # type: ignore[assignment]
+    nic_socket_smoke: NicSocketSmoke = None  # type: ignore[assignment]
+    managed_secondary_marker: Callable[[], Optional[Dict[str, Any]]] = (
+        lambda: None
+    )
+    managed_coexistence_marker: Callable[[], Optional[Dict[str, Any]]] = (
+        lambda: None
+    )
 
     # suppress stderr logging of every request in tests
     quiet: bool = False
@@ -214,6 +336,34 @@ class _BackendHandler(BaseHTTPRequestHandler):
         if path == "/process-ports/scan":
             if self.command == "POST":
                 return ("process_ports_scan", None)
+            return ("method_not_allowed", None)
+        if path == "/api/nic/observed-state":
+            if self.command == "GET":
+                return ("nic_observed_state", None)
+            return ("method_not_allowed", None)
+        if path == "/api/nic/managed-state":
+            if self.command == "GET":
+                return ("nic_managed_state", None)
+            return ("method_not_allowed", None)
+        if path == "/api/nic/dry-run":
+            if self.command == "POST":
+                return ("nic_dry_run", None)
+            return ("method_not_allowed", None)
+        if path == "/api/nic/add-secondary-ip":
+            if self.command == "POST":
+                return ("nic_add_secondary_ip", None)
+            return ("method_not_allowed", None)
+        if path == "/api/nic/enable-coexistence":
+            if self.command == "POST":
+                return ("nic_enable_coexistence", None)
+            return ("method_not_allowed", None)
+        if path == "/api/nic/restore-managed":
+            if self.command == "POST":
+                return ("nic_restore_managed", None)
+            return ("method_not_allowed", None)
+        if path == "/api/nic/socket-smoke":
+            if self.command == "POST":
+                return ("nic_socket_smoke", None)
             return ("method_not_allowed", None)
         if self.command == "POST" and path == "/sessions/create":
             return ("create", None)
@@ -282,6 +432,10 @@ class _BackendHandler(BaseHTTPRequestHandler):
             self._handle_secondary_ip_release()
         elif key == "secondary_ip_status":
             self._handle_secondary_ip_status()
+        elif key == "nic_observed_state":
+            self._handle_nic_observed_state()
+        elif key == "nic_managed_state":
+            self._handle_nic_managed_state()
         elif key == "status":
             self._handle_status(sid)
         elif key == "logs":
@@ -319,6 +473,16 @@ class _BackendHandler(BaseHTTPRequestHandler):
             self._handle_secondary_ip_release()
         elif key == "process_ports_scan":
             self._handle_process_ports_scan()
+        elif key == "nic_dry_run":
+            self._handle_nic_dry_run()
+        elif key == "nic_add_secondary_ip":
+            self._handle_nic_add_secondary_ip()
+        elif key == "nic_enable_coexistence":
+            self._handle_nic_enable_coexistence()
+        elif key == "nic_restore_managed":
+            self._handle_nic_restore_managed()
+        elif key == "nic_socket_smoke":
+            self._handle_nic_socket_smoke()
         elif key == "method_not_allowed":
             self._send_error(405, "METHOD_NOT_ALLOWED", "Method not allowed")
         else:
@@ -414,6 +578,234 @@ class _BackendHandler(BaseHTTPRequestHandler):
             status = 400 if exc.code == "INVALID_PID" else 500
             self._send_error(status, exc.code, exc.message, {"pid": pid})
             return
+        self._send_json(200, result.to_dict())
+
+    def _observe_nic_state(self) -> ObservedNetworkState:
+        try:
+            state = self.nic_detector.observe()
+            if not isinstance(state, ObservedNetworkState):
+                raise TypeError("NIC detector returned an unsupported payload")
+            return state
+        except Exception as exc:
+            reason = f"NIC detector failed: {exc}"
+            return ObservedNetworkState(
+                observed_at=time.time(),
+                last_error=reason,
+                diagnostics=[reason],
+            )
+
+    @staticmethod
+    def _infer_default_adapter_guid(
+        state: ObservedNetworkState,
+    ) -> Optional[str]:
+        candidates = [
+            adapter.adapter_guid
+            for adapter in state.adapters
+            if adapter.adapter_guid
+            and adapter.primary_ipv4
+            and adapter.default_route is not None
+            and adapter.status.casefold() == "up"
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _handle_nic_observed_state(self) -> None:
+        state = self._observe_nic_state()
+        payload = state.to_dict()
+        payload["selected_adapter_guid"] = self._infer_default_adapter_guid(state)
+        payload["unmanaged_secondary_candidates"] = (
+            _unmanaged_secondary_candidates(
+                state,
+                self.managed_secondary_marker(),
+            )
+        )
+        payload["unmanaged_coexistence_candidates"] = (
+            _unmanaged_coexistence_candidates(
+                state,
+                self.managed_coexistence_marker(),
+            )
+        )
+        self._send_json(200, payload)
+
+    def _handle_nic_managed_state(self) -> None:
+        secondary = self.managed_secondary_marker()
+        coexistence = self.managed_coexistence_marker()
+        self._send_json(200, {
+            "schema_version": "0.5-C4b",
+            "managed_secondary": (
+                dict(secondary) if secondary is not None else None
+            ),
+            "managed_coexistence": (
+                dict(coexistence) if coexistence is not None else None
+            ),
+            "commands_executed": [],
+        })
+
+    def _handle_nic_dry_run(self) -> None:
+        body = self._read_body()
+        if body is None:
+            return
+        state = self._observe_nic_state()
+        request = PlanRequest(
+            selected_adapter_guid=(
+                body.get("selected_adapter_guid")
+                if isinstance(body.get("selected_adapter_guid"), str)
+                else None
+            ),
+            candidate_secondary_ipv4=(
+                body.get("candidate_secondary_ipv4")
+                if isinstance(body.get("candidate_secondary_ipv4"), str)
+                else None
+            ),
+            candidate_prefix_length=body.get("candidate_prefix_length"),
+            cross_subnet_override_enabled=(
+                body.get("cross_subnet_override_enabled") is True
+            ),
+        )
+        result = plan_nic_changes(state, request)
+        payload = result.to_dict()
+        dry_run = result.dry_run_plan.to_dict()
+        payload.update({
+            "managed_state_preview": dry_run["managed_state_preview"],
+            "restore_preview": dry_run["restore_preview"],
+            "warnings": dry_run["warnings"],
+            "errors": dry_run["errors"],
+            "blocked_reasons": dry_run["blocked_reasons"],
+            "blocked_optional_changes": dry_run["blocked_optional_changes"],
+            "will_not_do": dry_run["will_not_do"],
+            "risk_level": dry_run["risk_level"],
+            "requires_admin": dry_run["requires_admin"],
+            "requires_explicit_confirmation": (
+                dry_run["requires_explicit_confirmation"]
+            ),
+            "observed_at": state.observed_at,
+            "diagnostics": list(state.diagnostics),
+            "last_error": state.last_error,
+        })
+        self._send_json(200, payload)
+
+    def _handle_nic_add_secondary_ip(self) -> None:
+        body = self._read_body()
+        if body is None:
+            return
+        request = AddSecondaryIpRequest(
+            selected_adapter_guid=(
+                body.get("selected_adapter_guid")
+                if isinstance(body.get("selected_adapter_guid"), str)
+                else None
+            ),
+            candidate_secondary_ipv4=(
+                body.get("candidate_secondary_ipv4")
+                if isinstance(body.get("candidate_secondary_ipv4"), str)
+                else None
+            ),
+            candidate_prefix_length=body.get("candidate_prefix_length"),
+            explicit_confirmation=(body.get("explicit_confirmation") is True),
+            confirmation_text=(
+                body.get("confirmation_text")
+                if isinstance(body.get("confirmation_text"), str)
+                else None
+            ),
+            cross_subnet_override_enabled=(
+                body.get("cross_subnet_override_enabled") is True
+            ),
+            dry_run_plan_id=(
+                body.get("dry_run_plan_id")
+                if isinstance(body.get("dry_run_plan_id"), str)
+                else None
+            ),
+        )
+        result = self.nic_applier.add_secondary_ip(request)
+        self._send_json(200, result.to_dict())
+
+    def _handle_nic_enable_coexistence(self) -> None:
+        body = self._read_body()
+        if body is None:
+            return
+        request = EnableCoexistenceRequest(
+            selected_adapter_guid=(
+                body.get("selected_adapter_guid")
+                if isinstance(body.get("selected_adapter_guid"), str)
+                else None
+            ),
+            explicit_confirmation=(body.get("explicit_confirmation") is True),
+            confirmation_text=(
+                body.get("confirmation_text")
+                if isinstance(body.get("confirmation_text"), str)
+                else None
+            ),
+            expected_interface_index=(
+                body.get("expected_interface_index")
+                if isinstance(body.get("expected_interface_index"), int)
+                and not isinstance(body.get("expected_interface_index"), bool)
+                else None
+            ),
+            expected_current_state=(
+                body.get("expected_current_state")
+                if isinstance(body.get("expected_current_state"), str)
+                else None
+            ),
+        )
+        result = self.nic_coexistence_enabler.enable(request)
+        self._send_json(200, result.to_dict())
+
+    def _handle_nic_restore_managed(self) -> None:
+        body = self._read_body()
+        if body is None:
+            return
+        request = RestoreManagedRequest(
+            selected_adapter_guid=(
+                body.get("selected_adapter_guid")
+                if isinstance(body.get("selected_adapter_guid"), str)
+                else None
+            ),
+            explicit_confirmation=(body.get("explicit_confirmation") is True),
+            confirmation_text=(
+                body.get("confirmation_text")
+                if isinstance(body.get("confirmation_text"), str)
+                else None
+            ),
+            expected_interface_index=(
+                body.get("expected_interface_index")
+                if isinstance(body.get("expected_interface_index"), int)
+                and not isinstance(body.get("expected_interface_index"), bool)
+                else None
+            ),
+            expected_managed_ip=(
+                body.get("expected_managed_ip")
+                if isinstance(body.get("expected_managed_ip"), str)
+                else None
+            ),
+            restore_coexistence_if_managed=(
+                body.get("restore_coexistence_if_managed") is not False
+            ),
+        )
+        result = self.nic_restorer.restore_managed(request)
+        self._send_json(200, result.to_dict())
+
+    def _handle_nic_socket_smoke(self) -> None:
+        body = self._read_body()
+        if body is None:
+            return
+        request = SocketSmokeRequest(
+            selected_adapter_guid=(
+                body.get("selected_adapter_guid")
+                if isinstance(body.get("selected_adapter_guid"), str)
+                else None
+            ),
+            host=body.get("host") if isinstance(body.get("host"), str) else None,
+            port=body.get("port", 0),
+            tcp=body.get("tcp") is not False,
+            udp=body.get("udp") is not False,
+            broadcast=body.get("broadcast") is True,
+            allow_broadcast_send=body.get("allow_broadcast_send") is True,
+            expected_interface_index=(
+                body.get("expected_interface_index")
+                if isinstance(body.get("expected_interface_index"), int)
+                and not isinstance(body.get("expected_interface_index"), bool)
+                else None
+            ),
+        )
+        result = self.nic_socket_smoke.run(request)
         self._send_json(200, result.to_dict())
 
     def _handle_create(self) -> None:
@@ -639,6 +1031,11 @@ def make_server(
     lan_discovery_factory: Optional[Callable[[LanDiscoveryConfig], Any]] = None,
     secondary_ip_manager: Optional[Any] = None,
     process_port_detector: Optional[ProcessPortDetector] = None,
+    nic_detector: Optional[NicDetector] = None,
+    nic_applier: Optional[NicApplier] = None,
+    nic_coexistence_enabler: Optional[CoexistenceEnabler] = None,
+    nic_restorer: Optional[ManagedRestorer] = None,
+    nic_socket_smoke: Optional[NicSocketSmoke] = None,
 ) -> ThreadingHTTPServer:
     """Create a ThreadingHTTPServer bound to *host*:*port*.
 
@@ -651,25 +1048,89 @@ def make_server(
             f"Requested host: {host}"
         )
 
-    effective_runner_mode = runner_mode
-    if effective_runner_mode is None:
-        effective_runner_mode = os.environ.get("S2PASS_BACKEND_RUNNER", "fake")
-    manager = SessionManager(
-        runner_mode=runner_mode,
-        secondary_ip_manager=secondary_ip_manager
-        or _default_secondary_ip_manager(effective_runner_mode),
-    )
-
     class _ConfiguredHandler(_BackendHandler):
         pass
 
-    _ConfiguredHandler.manager = manager
     _ConfiguredHandler.quiet = quiet
     _ConfiguredHandler.game_profiles = GameProfileStore()
     _ConfiguredHandler.process_port_detector = (
         process_port_detector
         or ProcessPortDetector(ProcessPortSubprocessCommandRunner())
     )
+    _ConfiguredHandler.nic_detector = (
+        nic_detector or NicDetector(NicSubprocessCommandRunner())
+    )
+    _nic_detector_obj = _ConfiguredHandler.nic_detector
+    _nic_mutation_guard = NicMutationGuard()
+    _nic_applier_obj = nic_applier or NicApplier(
+        observe=_nic_detector_obj.observe,
+        runner=nic_default_mutation_runner(),
+        # NIC mutation permission depends on actual process elevation, not on
+        # the secondary-IP subsystem / backend runner mode. Use the same real
+        # elevated-administrator token check as the coexistence enabler so an
+        # elevated backend is correctly accepted (fixes a needs_admin false
+        # negative for C2 Add).
+        has_permission=coexistence_default_permission_checker(),
+        mutation_guard=_nic_mutation_guard,
+    )
+    _nic_applier_obj.bind_mutation_guard(_nic_mutation_guard)
+    _ConfiguredHandler.nic_applier = _nic_applier_obj
+    _nic_enabler_obj = nic_coexistence_enabler or CoexistenceEnabler(
+        observe=_nic_detector_obj.observe,
+        runner=coexistence_default_mutation_runner(),
+        # NIC mutation permission depends on actual process elevation, not
+        # on the secondary-IP subsystem / backend runner mode. Use a real
+        # elevated-administrator token check so an elevated backend is
+        # correctly accepted (fixes a needs_admin false negative).
+        has_permission=coexistence_default_permission_checker(),
+        mutation_guard=_nic_mutation_guard,
+    )
+    _nic_enabler_obj.bind_mutation_guard(_nic_mutation_guard)
+    _ConfiguredHandler.nic_coexistence_enabler = _nic_enabler_obj
+    _ConfiguredHandler.managed_secondary_marker = (
+        _nic_applier_obj.managed_secondary_marker
+    )
+    _ConfiguredHandler.managed_coexistence_marker = (
+        _nic_enabler_obj.managed_coexistence_marker
+    )
+    _nic_restorer_obj = nic_restorer or ManagedRestorer(
+        observe=_nic_detector_obj.observe,
+        runner=restorer_default_mutation_runner(),
+        # Read/clear only the CURRENT-SESSION managed markers from the C2 Add
+        # applier and the C2.6 coexistence enabler; never infer ownership from
+        # observed state.
+        get_secondary_marker=_nic_applier_obj.managed_secondary_marker,
+        clear_secondary_marker=_nic_applier_obj.clear_managed_secondary_marker,
+        get_coexistence_marker=_nic_enabler_obj.managed_coexistence_marker,
+        clear_coexistence_marker=_nic_enabler_obj.clear_managed_coexistence_marker,
+        has_permission=coexistence_default_permission_checker(),
+        mutation_guard=_nic_mutation_guard,
+    )
+    _nic_restorer_obj.bind_mutation_guard(_nic_mutation_guard)
+    _ConfiguredHandler.nic_restorer = _nic_restorer_obj
+    _nic_socket_smoke_obj = nic_socket_smoke or NicSocketSmoke(
+        observe=_nic_detector_obj.observe,
+    )
+    _ConfiguredHandler.nic_socket_smoke = _nic_socket_smoke_obj
+
+    effective_runner_mode = runner_mode
+    if effective_runner_mode is None:
+        effective_runner_mode = os.environ.get("S2PASS_BACKEND_RUNNER", "fake")
+    advertised_address_builder = AdvertisedAddressBuilder(
+        observe=_nic_detector_obj.observe,
+        get_managed_secondary_marker=(
+            _nic_applier_obj.managed_secondary_marker
+        ),
+        socket_smoke=_nic_socket_smoke_obj,
+        mutation_guard=_nic_mutation_guard,
+    )
+    manager = SessionManager(
+        runner_mode=runner_mode,
+        secondary_ip_manager=secondary_ip_manager
+        or _default_secondary_ip_manager(effective_runner_mode),
+        advertised_address_builder=advertised_address_builder,
+    )
+    _ConfiguredHandler.manager = manager
 
     server = ThreadingHTTPServer((host, port), _ConfiguredHandler)
     actual_port = int(server.server_address[1])
@@ -726,13 +1187,10 @@ def main() -> None:
     print(f"S2Pass Backend ({runner_mode} mode) listening on {host}:{port}")
 
     if manager is not None and runner_mode == "real_core":
-        try:
-            cleanup_result = manager._secondary_ip_manager.startup_cleanup_stale_leases()
-            if cleanup_result.items:
-                print(f"[secondary-ip] startup cleaned {len(cleanup_result.items)} stale lease(s)")
-        except Exception as exc:
-            print(f"[secondary-ip] startup cleanup error: {exc}")
-        print("[secondary-ip] auto-allocation is disabled; use the UI to manually enable Secondary IP")
+        print(
+            "[secondary-ip] startup mutation is disabled; "
+            "use NIC Safety for explicit manual actions"
+        )
 
     if parent_pid is not None:
         _start_parent_monitor(parent_pid, server)

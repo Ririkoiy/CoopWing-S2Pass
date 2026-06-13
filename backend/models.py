@@ -48,6 +48,41 @@ BUNDLE_STATUS_STOPPED = "stopped"
 BUNDLE_STATUS_FAILED = "failed"
 
 
+@dataclasses.dataclass(frozen=True)
+class AdvertisedAddress:
+    """Backend-selected game-visible address for one session."""
+    host: str
+    port: int
+    source: str
+    bind_verified: bool
+    confidence: str
+    reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.source not in {"localhost", "secondary_ip"}:
+            raise ValueError(f"Invalid advertised address source: {self.source}")
+        if self.confidence not in {"safe", "experimental"}:
+            raise ValueError(
+                f"Invalid advertised address confidence: {self.confidence}"
+            )
+        if not isinstance(self.host, str) or not self.host:
+            raise ValueError("Advertised address host must be non-empty")
+        if isinstance(self.port, bool) or not isinstance(self.port, int):
+            raise ValueError("Advertised address port must be an integer")
+        if not 0 <= self.port <= 65535:
+            raise ValueError("Advertised address port must be between 0 and 65535")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "host": self.host,
+            "port": self.port,
+            "source": self.source,
+            "bind_verified": self.bind_verified,
+            "confidence": self.confidence,
+            "reason": self.reason,
+        }
+
+
 @dataclasses.dataclass
 class SessionEvent:
     """A single lifecycle or log event for a session."""
@@ -224,6 +259,7 @@ class BundleResult:
     failed_rule_id: Optional[str] = None
     failed_rule_kind: Optional[str] = None
     error_detail: Optional[str] = None
+    bind_conflict: Optional[Dict[str, Any]] = None
     cleanup_errors: List[str] = dataclasses.field(default_factory=list)
 
     @property
@@ -244,6 +280,8 @@ class BundleResult:
             result["failed_rule_kind"] = self.failed_rule_kind
         if self.error_detail is not None:
             result["error_detail"] = self.error_detail
+        if self.bind_conflict is not None:
+            result["bind_conflict"] = dict(self.bind_conflict)
         return result
 
 
@@ -485,7 +523,16 @@ class SessionInfo:
     secondary_ip_bind_address: Optional[str] = None
     secondary_ip_interface_index: Optional[int] = None
     secondary_ip_interface_alias: Optional[str] = None
+    secondary_ip_capability_status: str = "unavailable"
+    secondary_ip_capability_address: Optional[str] = None
+    secondary_ip_capability_interface_index: Optional[int] = None
+    secondary_ip_capability_interface_alias: Optional[str] = None
+    secondary_ip_capability_reason: Optional[str] = None
+    secondary_ip_advertise_status: str = "localhost_fallback"
+    secondary_ip_advertise_reason: Optional[str] = None
+    secondary_ip_game_address_used: bool = False
     adapter_bind_mode: str = "loopback"
+    advertised_address: Optional[AdvertisedAddress] = None
 
     def to_dict(self) -> Dict[str, Any]:
         d: Dict[str, Any] = {
@@ -527,6 +574,18 @@ class SessionInfo:
             "secondary_ip_bind_address": self.secondary_ip_bind_address,
             "secondary_ip_interface_index": self.secondary_ip_interface_index,
             "secondary_ip_interface_alias": self.secondary_ip_interface_alias,
+            "secondary_ip_capability_status": self.secondary_ip_capability_status,
+            "secondary_ip_capability_address": self.secondary_ip_capability_address,
+            "secondary_ip_capability_interface_index": (
+                self.secondary_ip_capability_interface_index
+            ),
+            "secondary_ip_capability_interface_alias": (
+                self.secondary_ip_capability_interface_alias
+            ),
+            "secondary_ip_capability_reason": self.secondary_ip_capability_reason,
+            "secondary_ip_advertise_status": self.secondary_ip_advertise_status,
+            "secondary_ip_advertise_reason": self.secondary_ip_advertise_reason,
+            "secondary_ip_game_address_used": self.secondary_ip_game_address_used,
             "adapter_bind_mode": self.adapter_bind_mode,
         }
         if self.game_server_port is not None:
@@ -537,6 +596,8 @@ class SessionInfo:
             d["stats"] = self.stats.to_dict()
         if self.adapter_status is not None:
             d["adapter_status"] = self.adapter_status.to_dict()
+        if self.advertised_address is not None:
+            d["advertised_address"] = self.advertised_address.to_dict()
         return d
 
 

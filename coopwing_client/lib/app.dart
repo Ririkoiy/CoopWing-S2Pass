@@ -15,12 +15,23 @@ import 'screens/room_connection_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/backend_client.dart';
 import 'services/backend_process_manager.dart';
+import 'services/graceful_exit_coordinator.dart';
 import 'services/http_backend_client.dart';
 import 'services/mock_backend_client.dart';
 import 'services/localization.dart';
+import 'services/window_close_gateway.dart';
 
 class S2PassPreviewApp extends StatelessWidget {
-  const S2PassPreviewApp({super.key});
+  const S2PassPreviewApp({
+    super.key,
+    this.exitBackendClient,
+    this.backendProcessManager,
+    this.windowCloseGateway,
+  });
+
+  final BackendClient? exitBackendClient;
+  final BackendProcessManager? backendProcessManager;
+  final WindowCloseGateway? windowCloseGateway;
 
   @override
   Widget build(BuildContext context) {
@@ -45,7 +56,11 @@ class S2PassPreviewApp extends StatelessWidget {
               ),
             ),
           ),
-          home: const _PreviewShell(),
+          home: _PreviewShell(
+            exitBackendClient: exitBackendClient,
+            backendProcessManager: backendProcessManager,
+            windowCloseGateway: windowCloseGateway,
+          ),
         );
       },
     );
@@ -253,23 +268,36 @@ class _SidebarItem extends StatelessWidget {
 }
 
 class _PreviewShell extends StatefulWidget {
-  const _PreviewShell();
+  const _PreviewShell({
+    this.exitBackendClient,
+    this.backendProcessManager,
+    this.windowCloseGateway,
+  });
+
+  final BackendClient? exitBackendClient;
+  final BackendProcessManager? backendProcessManager;
+  final WindowCloseGateway? windowCloseGateway;
 
   @override
   State<_PreviewShell> createState() => _PreviewShellState();
 }
 
 class _PreviewShellState extends State<_PreviewShell> {
-  final MockBackendClient _mockClient = MockBackendClient();
-  final HttpBackendClient _httpClient = HttpBackendClient();
-  final BackendProcessManager _backendProcessManager = BackendProcessManager();
-  late final BackendClient _client = _mockClient;
+  late final MockBackendClient _mockClient;
+  late final HttpBackendClient _httpClient;
+  late final BackendProcessManager _backendProcessManager;
+  late final BackendClient _client;
+  late final BackendClient _exitBackendClient;
+  late final WindowCloseGateway _windowCloseGateway;
+  late final GracefulExitCoordinator _exitCoordinator;
+  late final bool _ownsBackendProcessManager;
   final List<AppEvent> _events = [];
   StreamSubscription<AppEvent>? _eventSubscription;
 
   int _selectedIndex = 0;
   String? _roomConnectionMode;
   bool _loading = true;
+  bool _closeInProgress = false;
   BackendHealth? _health;
   AppSettings? _settings;
   List<ServerPreset> _servers = [];
@@ -292,6 +320,20 @@ class _PreviewShellState extends State<_PreviewShell> {
   @override
   void initState() {
     super.initState();
+    _mockClient = MockBackendClient();
+    _httpClient = HttpBackendClient();
+    _client = _mockClient;
+    _exitBackendClient = widget.exitBackendClient ?? _httpClient;
+    _ownsBackendProcessManager = widget.backendProcessManager == null;
+    _backendProcessManager =
+        widget.backendProcessManager ?? BackendProcessManager();
+    _windowCloseGateway =
+        widget.windowCloseGateway ?? MethodChannelWindowCloseGateway.instance;
+    _exitCoordinator = GracefulExitCoordinator(
+      client: _exitBackendClient,
+      stopOwnedBackend: _backendProcessManager.stop,
+    );
+    _windowCloseGateway.setCloseRequestHandler(_handleCloseRequested);
     _eventSubscription = _client.streamEvents().listen((event) {
       if (!mounted) {
         return;
@@ -315,11 +357,106 @@ class _PreviewShellState extends State<_PreviewShell> {
 
   @override
   void dispose() {
+    _windowCloseGateway.setCloseRequestHandler(null);
     _eventSubscription?.cancel();
     _httpClient.dispose();
     _mockClient.dispose();
-    _backendProcessManager.dispose();
+    if (_ownsBackendProcessManager) {
+      _backendProcessManager.dispose();
+    }
     super.dispose();
+  }
+
+  Future<void> _handleCloseRequested() async {
+    if (_closeInProgress || !mounted) return;
+    _closeInProgress = true;
+    final restoringManagedChanges = ValueNotifier<bool>(false);
+
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => ValueListenableBuilder<bool>(
+          valueListenable: restoringManagedChanges,
+          builder: (context, restoring, _) => AlertDialog(
+            key: const Key('graceful-exit-progress-dialog'),
+            title: Text(
+              restoring
+                  ? 'Restoring managed NIC changes before exit...'
+                  : 'Checking managed NIC changes before exit...',
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const LinearProgressIndicator(),
+                const SizedBox(height: 14),
+                Text(
+                  restoring
+                      ? 'Co-opWinG is removing current-session managed '
+                            'Secondary IP changes.'
+                      : 'Co-opWinG is checking current-session managed '
+                            'markers.',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    final result = await _exitCoordinator.prepareForClose(
+      onManagedChangesFound: () {
+        restoringManagedChanges.value = true;
+      },
+    );
+    if (!mounted) {
+      restoringManagedChanges.dispose();
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).pop();
+    restoringManagedChanges.dispose();
+
+    if (result.canClose) {
+      await _windowCloseGateway.closeNow();
+      return;
+    }
+
+    final forceClose = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('graceful-exit-warning-dialog'),
+        title: const Text('Managed NIC changes may remain.'),
+        content: const Text(
+          'Co-opWinG could not confirm cleanup before exit.\n\n'
+          'Please reopen NIC Safety or check Windows network settings before '
+          'continuing.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('graceful-exit-cancel-button'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel close'),
+          ),
+          FilledButton(
+            key: const Key('graceful-exit-force-button'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Force close'),
+          ),
+        ],
+      ),
+    );
+
+    if (forceClose == true) {
+      await _exitCoordinator.forceClose();
+      await _windowCloseGateway.closeNow();
+      return;
+    }
+
+    _closeInProgress = false;
+    await _windowCloseGateway.cancelClose();
   }
 
   Future<void> _load() async {
@@ -361,6 +498,86 @@ class _PreviewShellState extends State<_PreviewShell> {
   Future<void> _saveServerHost(String serverId, String host) async {
     await _client.updateServerHost(serverId, host);
     await _refreshSettings();
+  }
+
+  /// Wraps a sidebar page in its layout chrome.
+  ///
+  /// Index 0 (Home) is centred in a large rounded panel; index 5 (About) is
+  /// rendered without the panel decoration; all other pages share the
+  /// rounded panel layout. The wrapping is applied per-page so that all
+  /// pages can live simultaneously inside an [IndexedStack] (keep-alive)
+  /// while preserving the original visual treatment of each tab.
+  Widget _wrapPageForLayout(
+    int index,
+    Widget page,
+    BoxConstraints constraints,
+  ) {
+    // About (index 5): no panel decoration.
+    if (index == 5) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+        child: Align(alignment: const Alignment(0, -0.15), child: page),
+      );
+    }
+
+    // Home (index 0): centred large panel.
+    if (index == 0) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(8, 28, 28, 28),
+        child: Align(
+          alignment: Alignment.center,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: constraints.maxWidth < 1040
+                  ? constraints.maxWidth
+                  : 1040,
+              maxHeight: constraints.maxHeight < 640
+                  ? constraints.maxHeight
+                  : 640,
+            ),
+            child: _decoratedPanel(page),
+          ),
+        ),
+      );
+    }
+
+    // All other pages: standard rounded panel.
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 16, 16, 16),
+      child: Align(
+        alignment: const Alignment(0, -0.15),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+          child: _decoratedPanel(page),
+        ),
+      ),
+    );
+  }
+
+  Widget _decoratedPanel(Widget child) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: const BorderRadius.horizontal(
+          left: Radius.circular(32),
+          right: Radius.circular(16),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 16,
+            offset: const Offset(-2, 2),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: const BorderRadius.horizontal(
+          left: Radius.circular(32),
+          right: Radius.circular(16),
+        ),
+        child: child,
+      ),
+    );
   }
 
   @override
@@ -421,73 +638,22 @@ class _PreviewShellState extends State<_PreviewShell> {
                 ? const Center(child: CircularProgressIndicator())
                 : LayoutBuilder(
                     builder: (context, constraints) {
-                      final isHome = _selectedIndex == 0;
-                      final isAbout = _selectedIndex == 5;
-                      final panel = Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.92),
-                          borderRadius: const BorderRadius.horizontal(
-                            left: Radius.circular(32),
-                            right: Radius.circular(16),
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.04),
-                              blurRadius: 16,
-                              offset: const Offset(-2, 2),
+                      // Keep every top-level sidebar page alive across tab
+                      // switches via IndexedStack. Each page's State (room /
+                      // lobby / current-session / NIC candidate input) is
+                      // preserved instead of being disposed and rebuilt when
+                      // the user navigates away and back.
+                      return IndexedStack(
+                        index: _selectedIndex,
+                        sizing: StackFit.expand,
+                        children: [
+                          for (var index = 0; index < pages.length; index++)
+                            _wrapPageForLayout(
+                              index,
+                              pages[index],
+                              constraints,
                             ),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: const BorderRadius.horizontal(
-                            left: Radius.circular(32),
-                            right: Radius.circular(16),
-                          ),
-                          child: pages[_selectedIndex],
-                        ),
-                      );
-
-                      if (isAbout) {
-                        return Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-                          child: Align(
-                            alignment: const Alignment(0, -0.15),
-                            child: pages[_selectedIndex],
-                          ),
-                        );
-                      }
-
-                      if (!isHome) {
-                        return Padding(
-                          padding: const EdgeInsets.fromLTRB(0, 16, 16, 16),
-                          child: Align(
-                            alignment: const Alignment(0, -0.15),
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxHeight: constraints.maxHeight,
-                              ),
-                              child: panel,
-                            ),
-                          ),
-                        );
-                      }
-
-                      return Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 28, 28, 28),
-                        child: Align(
-                          alignment: Alignment.center,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: constraints.maxWidth < 1040
-                                  ? constraints.maxWidth
-                                  : 1040,
-                              maxHeight: constraints.maxHeight < 640
-                                  ? constraints.maxHeight
-                                  : 640,
-                            ),
-                            child: panel,
-                          ),
-                        ),
+                        ],
                       );
                     },
                   ),

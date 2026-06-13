@@ -524,6 +524,33 @@ class AdapterStatus {
     return null;
   }
 
+  int? get sharedLocalGamePort {
+    final diag = payloadDiagnostics;
+    if (diag == null) return null;
+    final explicit = _nullableAsInt(diag['shared_local_game_port']);
+    if (explicit != null && explicit > 0) return explicit;
+    final connectionPort = _nullableAsInt(localGameConnection?['port']);
+    return connectionPort != null && connectionPort > 0 ? connectionPort : null;
+  }
+
+  String? get tcpRuleId => _diagnosticString('tcp_rule_id');
+
+  String? get udpRuleId => _diagnosticString('udp_rule_id');
+
+  String? get broadcastHelperRuleId =>
+      _diagnosticString('broadcast_helper_rule_id');
+
+  String? get diagnosticsLastError => _diagnosticString('last_error');
+
+  List<String> get startedRuleIds {
+    final raw = payloadDiagnostics?['started_rule_ids'];
+    if (raw is! List) return const [];
+    return raw.whereType<String>().toList(growable: false);
+  }
+
+  List<Map<String, Object?>> get bindResults =>
+      _diagnosticObjectList('bind_results');
+
   Map<String, Object?>? get discoveryHelperConnection {
     final diag = payloadDiagnostics;
     if (diag == null) return null;
@@ -588,8 +615,8 @@ class AdapterStatus {
   AdapterCounters? getRuleCounters(String kind) {
     final rule = getRuleByKind(kind);
     if (rule == null) return null;
-    final stats = rule['stats'];
-    if (stats is! Map<String, Object?>) return null;
+    final stats = _asObjectMap(rule['stats']);
+    if (stats == null) return null;
     return AdapterCounters.fromJson(stats);
   }
 
@@ -597,6 +624,20 @@ class AdapterStatus {
     final rule = getRuleByKind(kind);
     if (rule == null) return false;
     return rule['running'] == true;
+  }
+
+  String? _diagnosticString(String key) {
+    final value = payloadDiagnostics?[key];
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  List<Map<String, Object?>> _diagnosticObjectList(String key) {
+    final raw = payloadDiagnostics?[key];
+    if (raw is! List) return const [];
+    return raw
+        .map(_asObjectMap)
+        .whereType<Map<String, Object?>>()
+        .toList(growable: false);
   }
 
   factory AdapterStatus.fromJson(Map<String, Object?> json) {
@@ -666,6 +707,48 @@ class ParticipantDto {
   }
 }
 
+class AdvertisedAddress {
+  const AdvertisedAddress({
+    required this.host,
+    required this.port,
+    required this.source,
+    required this.bindVerified,
+    required this.confidence,
+    this.reason,
+  });
+
+  final String host;
+  final int port;
+  final String source;
+  final bool bindVerified;
+  final String confidence;
+  final String? reason;
+
+  String? get address => host.isNotEmpty && port > 0 ? '$host:$port' : null;
+
+  factory AdvertisedAddress.fromJson(Map<String, Object?> json) {
+    return AdvertisedAddress(
+      host: _nullableAsString(json['host']) ?? '',
+      port: _asInt(json['port']),
+      source: _nullableAsString(json['source']) ?? 'localhost',
+      bindVerified: _asBool(json['bind_verified']),
+      confidence: _nullableAsString(json['confidence']) ?? 'safe',
+      reason: _nullableAsString(json['reason']),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'host': host,
+      'port': port,
+      'source': source,
+      'bind_verified': bindVerified,
+      'confidence': confidence,
+      if (reason != null) 'reason': reason,
+    };
+  }
+}
+
 class SessionInfo {
   const SessionInfo({
     required this.sessionId,
@@ -710,7 +793,16 @@ class SessionInfo {
     this.secondaryIpBindAddress,
     this.secondaryIpInterfaceIndex,
     this.secondaryIpInterfaceAlias,
+    this.secondaryIpCapabilityStatus = '',
+    this.secondaryIpCapabilityAddress,
+    this.secondaryIpCapabilityInterfaceIndex,
+    this.secondaryIpCapabilityInterfaceAlias,
+    this.secondaryIpCapabilityReason,
+    this.secondaryIpAdvertiseStatus = '',
+    this.secondaryIpAdvertiseReason,
+    this.secondaryIpGameAddressUsed = false,
     this.adapterBindMode = 'loopback',
+    this.advertisedAddress,
   });
 
   final String sessionId;
@@ -755,12 +847,25 @@ class SessionInfo {
   final String? secondaryIpBindAddress;
   final int? secondaryIpInterfaceIndex;
   final String? secondaryIpInterfaceAlias;
+  final String secondaryIpCapabilityStatus;
+  final String? secondaryIpCapabilityAddress;
+  final int? secondaryIpCapabilityInterfaceIndex;
+  final String? secondaryIpCapabilityInterfaceAlias;
+  final String? secondaryIpCapabilityReason;
+  final String secondaryIpAdvertiseStatus;
+  final String? secondaryIpAdvertiseReason;
+  final bool secondaryIpGameAddressUsed;
   final String adapterBindMode;
+  final AdvertisedAddress? advertisedAddress;
+
+  String? get displayedGameAddress =>
+      advertisedAddress?.address ?? adapterStatus?.localGameConnectionAddress;
 
   factory SessionInfo.fromJson(Map<String, Object?> json) {
     final statsJson = _asObjectMap(json['stats']);
     final errorJson = _asObjectMap(json['error']);
     final adapterStatusJson = _asObjectMap(json['adapter_status']);
+    final advertisedAddressJson = _asObjectMap(json['advertised_address']);
     final participantsJson = json['participants'];
     return SessionInfo(
       sessionId: json['session_id'] as String? ?? '',
@@ -822,8 +927,33 @@ class SessionInfo {
       secondaryIpInterfaceAlias: _nullableAsString(
         json['secondary_ip_interface_alias'],
       ),
+      secondaryIpCapabilityStatus:
+          _nullableAsString(json['secondary_ip_capability_status']) ?? '',
+      secondaryIpCapabilityAddress: _nullableAsString(
+        json['secondary_ip_capability_address'],
+      ),
+      secondaryIpCapabilityInterfaceIndex: _nullableAsInt(
+        json['secondary_ip_capability_interface_index'],
+      ),
+      secondaryIpCapabilityInterfaceAlias: _nullableAsString(
+        json['secondary_ip_capability_interface_alias'],
+      ),
+      secondaryIpCapabilityReason: _nullableAsString(
+        json['secondary_ip_capability_reason'],
+      ),
+      secondaryIpAdvertiseStatus:
+          _nullableAsString(json['secondary_ip_advertise_status']) ?? '',
+      secondaryIpAdvertiseReason: _nullableAsString(
+        json['secondary_ip_advertise_reason'],
+      ),
+      secondaryIpGameAddressUsed: _asBool(
+        json['secondary_ip_game_address_used'],
+      ),
       adapterBindMode:
           _nullableAsString(json['adapter_bind_mode']) ?? 'loopback',
+      advertisedAddress: advertisedAddressJson == null
+          ? null
+          : AdvertisedAddress.fromJson(advertisedAddressJson),
     );
   }
 
@@ -878,7 +1008,24 @@ class SessionInfo {
         'secondary_ip_interface_index': secondaryIpInterfaceIndex,
       if (secondaryIpInterfaceAlias != null)
         'secondary_ip_interface_alias': secondaryIpInterfaceAlias,
+      'secondary_ip_capability_status': secondaryIpCapabilityStatus,
+      if (secondaryIpCapabilityAddress != null)
+        'secondary_ip_capability_address': secondaryIpCapabilityAddress,
+      if (secondaryIpCapabilityInterfaceIndex != null)
+        'secondary_ip_capability_interface_index':
+            secondaryIpCapabilityInterfaceIndex,
+      if (secondaryIpCapabilityInterfaceAlias != null)
+        'secondary_ip_capability_interface_alias':
+            secondaryIpCapabilityInterfaceAlias,
+      if (secondaryIpCapabilityReason != null)
+        'secondary_ip_capability_reason': secondaryIpCapabilityReason,
+      'secondary_ip_advertise_status': secondaryIpAdvertiseStatus,
+      if (secondaryIpAdvertiseReason != null)
+        'secondary_ip_advertise_reason': secondaryIpAdvertiseReason,
+      'secondary_ip_game_address_used': secondaryIpGameAddressUsed,
       'adapter_bind_mode': adapterBindMode,
+      if (advertisedAddress != null)
+        'advertised_address': advertisedAddress!.toJson(),
     };
   }
 }

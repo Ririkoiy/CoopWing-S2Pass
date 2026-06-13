@@ -110,6 +110,41 @@ void main() {
     expect(stopped.status, 'stopped');
   });
 
+  test('Mock Bundle diagnostics match real backend field semantics', () async {
+    final client = MockBackendClient();
+    addTearDown(client.dispose);
+
+    final created = await client.createSession(
+      serverHost: MockBackendClient.defaultRelayHost,
+      serverPort: 9000,
+      serverUdpPort: 9001,
+      playerName: 'CreatorA',
+      gameServerPort: 27015,
+      bindHost: '127.0.0.1',
+      bindPort: 0,
+      adapterConfig: const AdapterConfig(
+        enabled: true,
+        adapterType: 'bundle',
+        bindHost: '127.0.0.1',
+        bindPort: 0,
+        targetHost: '127.0.0.1',
+        targetPort: 27015,
+      ),
+    );
+    final status = created.adapterStatus!;
+
+    expect(status.localGameConnectionAddress, '127.0.0.1:27015');
+    expect(status.sharedLocalGamePort, 27015);
+    expect(status.rules.map((rule) => rule['kind']), [
+      'tcp_relay',
+      'udp_raw_bridge',
+      'udp_broadcast_forward',
+    ]);
+    expect(status.startedRuleIds, hasLength(3));
+    expect(status.bindResults, hasLength(3));
+    expect(status.broadcastHelperRuleId, isNotNull);
+  });
+
   test('BackendError parses backend error envelope payload', () {
     final error = BackendError.fromJson({
       'code': 'SESSION_ALREADY_STOPPED',

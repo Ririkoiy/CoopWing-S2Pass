@@ -461,7 +461,7 @@ class AdapterManagerTests(unittest.TestCase):
         self.assertEqual(status.error["code"], "ADAPTER_TRANSPORT_FAILED")
         self.assertIn("test transport unavailable", status.error["message"])
 
-    def test_bundle_builds_tcp_and_udp_rules_with_shared_config(self):
+    def test_bundle_builds_relay_rules_with_shared_game_target(self):
         runner = RecordingBundleRunner()
         manager = AdapterManager(
             bundle_transport_factory=_bundle_transport_factory,
@@ -483,27 +483,23 @@ class AdapterManagerTests(unittest.TestCase):
 
         self.assertEqual(status.status, "ready")
         self.assertEqual(status.adapter_type, "bundle")
-        self.assertEqual(status.bind_port, 41001)
+        self.assertEqual(status.bind_port, 27015)
         self.assertEqual(
             [rule.kind for rule in runner.bundle.rules],
             [
-                "tcp_forward",
-                "udp_forward",
                 "tcp_relay",
                 "udp_raw_bridge",
                 "udp_broadcast_forward",
             ],
         )
-        for rule in runner.bundle.rules[:2]:
-            self.assertEqual(rule.config, {
-                "local_bind_host": "127.0.0.1",
-                "local_bind_port": 41001,
-                "remote_target_host": "127.0.0.1",
-                "remote_target_port": 27015,
-            })
-        raw_rule = runner.bundle.rules[3]
-        self.assertEqual(raw_rule.config["remote_target_port"], 27015)
-        broadcast_rule = runner.bundle.rules[4]
+        tcp_rule = runner.bundle.rules[0]
+        raw_rule = runner.bundle.rules[1]
+        for rule in (tcp_rule, raw_rule):
+            self.assertEqual(rule.config["remote_target_host"], "127.0.0.1")
+            self.assertEqual(rule.config["remote_target_port"], 27015)
+        self.assertEqual(tcp_rule.config["local_bind_port"], 0)
+        self.assertNotEqual(raw_rule.config["local_bind_port"], 27015)
+        broadcast_rule = runner.bundle.rules[2]
         self.assertEqual(
             broadcast_rule.config["local_bind_host"],
             "127.0.0.1",
@@ -526,8 +522,6 @@ class AdapterManagerTests(unittest.TestCase):
                 "s_test_udp_broadcast",
                 "s_test_udp_raw",
                 "s_test_tcp_relay",
-                "s_test_udp",
-                "s_test_tcp",
             ],
         )
 
@@ -563,7 +557,7 @@ class AdapterManagerTests(unittest.TestCase):
             "udp_broadcast_forward",
         )
 
-    def test_real_bundle_uses_same_ephemeral_tcp_udp_port_and_releases_it(self):
+    def test_create_bundle_reports_game_target_and_releases_internal_udp_ports(self):
         manager = AdapterManager(
             bundle_transport_factory=_bundle_transport_factory,
         )
@@ -579,20 +573,32 @@ class AdapterManagerTests(unittest.TestCase):
 
         ready = manager.start("s_test")
         self.assertEqual(ready.status, "ready")
-        self.assertGreater(ready.bind_port, 0)
-        port = ready.bind_port
+        self.assertEqual(ready.bind_port, 27015)
+        diagnostics = ready.payload_diagnostics
+        self.assertEqual(diagnostics["shared_local_game_port"], 27015)
+        self.assertEqual(diagnostics["local_game_connection"]["port"], 27015)
+        rules = diagnostics["rules"]
+        self.assertEqual(
+            [rule["kind"] for rule in rules],
+            ["tcp_relay", "udp_raw_bridge", "udp_broadcast_forward"],
+        )
+        internal_ports = [
+            rule["local_bind_port"]
+            for rule in rules
+            if rule["kind"] in {"udp_raw_bridge", "udp_broadcast_forward"}
+        ]
+        self.assertEqual(len(set(internal_ports)), 2)
+        self.assertNotIn(27015, internal_ports)
 
         stopped = manager.stop("s_test")
 
         self.assertEqual(stopped.status, "stopped")
-        tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            tcp_sock.bind(("127.0.0.1", port))
-            udp_sock.bind(("127.0.0.1", port))
-        finally:
-            udp_sock.close()
-            tcp_sock.close()
+        for port in internal_ports:
+            udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                udp_sock.bind(("127.0.0.1", port))
+            finally:
+                udp_sock.close()
 
     def test_local_three_user_bundle_tcp_udp_paths_and_rule_status(self):
         sink = TcpUdpSink()
@@ -620,23 +626,10 @@ class AdapterManagerTests(unittest.TestCase):
             ready_statuses.append(status)
 
         bind_ports = [status.bind_port for status in ready_statuses]
-        self.assertEqual(len(set(bind_ports)), 3)
-        self.assertTrue(all(port > 0 for port in bind_ports))
-
-        for index, status in enumerate(ready_statuses):
-            tcp_payload = f"tcp-{index}".encode("ascii")
-            udp_payload = f"udp-{index}".encode("ascii")
-            _send_tcp(status.bind_host, status.bind_port, tcp_payload)
-            udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            try:
-                udp_sock.sendto(udp_payload, (status.bind_host, status.bind_port))
-            finally:
-                udp_sock.close()
-
-        self.assertTrue(sink.wait_for_tcp(3))
-        self.assertTrue(sink.wait_for_udp(3))
+        self.assertEqual(bind_ports, [sink.port] * 3)
 
         broadcast_ports = []
+        raw_ports = []
         for session_id, status in zip(session_ids, ready_statuses):
             snapshot = manager.snapshot(session_id)
             diagnostics = snapshot.payload_diagnostics
@@ -644,34 +637,28 @@ class AdapterManagerTests(unittest.TestCase):
             self.assertEqual(
                 [rule["kind"] for rule in rules],
                 [
-                    "tcp_forward",
-                    "udp_forward",
                     "tcp_relay",
                     "udp_raw_bridge",
                     "udp_broadcast_forward",
                 ],
             )
             tcp_rule = rules[0]
-            udp_rule = rules[1]
-            raw_rule = rules[3]
-            broadcast_rule = rules[4]
-            self.assertEqual(tcp_rule["local_bind_port"], status.bind_port)
-            self.assertEqual(udp_rule["local_bind_port"], status.bind_port)
+            raw_rule = rules[1]
+            broadcast_rule = rules[2]
             self.assertEqual(tcp_rule["remote_target_port"], sink.port)
-            self.assertEqual(udp_rule["remote_target_port"], sink.port)
             self.assertEqual(raw_rule["remote_target_port"], sink.port)
-            self.assertIsInstance(tcp_rule["local_bind_port"], int)
-            self.assertIsInstance(udp_rule["local_bind_port"], int)
             self.assertIsInstance(raw_rule["local_bind_port"], int)
             self.assertIsInstance(broadcast_rule["local_bind_port"], int)
             self.assertNotEqual(broadcast_rule["local_bind_port"], status.bind_port)
-            broadcast_ports.append(broadcast_rule["local_bind_port"])
-            self.assertGreaterEqual(
-                tcp_rule["stats"]["bytes_forwarded_to_target"],
-                len(b"tcp-0"),
+            self.assertNotEqual(raw_rule["local_bind_port"], status.bind_port)
+            self.assertNotEqual(
+                raw_rule["local_bind_port"],
+                broadcast_rule["local_bind_port"],
             )
-            self.assertGreaterEqual(udp_rule["stats"]["received_packets"], 1)
+            raw_ports.append(raw_rule["local_bind_port"])
+            broadcast_ports.append(broadcast_rule["local_bind_port"])
 
+        self.assertEqual(len(set(raw_ports)), 3)
         self.assertEqual(len(set(broadcast_ports)), 3)
 
     def test_bundle_without_broadcast_transport_fails_clearly(self):
@@ -763,9 +750,8 @@ class AdapterManagerTests(unittest.TestCase):
     # Join without target_port — correct UDP relay game path tests
     # ------------------------------------------------------------------
 
-    def test_join_no_target_tcp_forward_and_udp_forward_are_disabled(self):
-        """Join without game port: direct forwards disabled,
-        tcp_relay + udp_raw_bridge active for gameplay."""
+    def test_join_no_target_uses_only_relay_raw_and_broadcast_rules(self):
+        """Join without game port starts only the three Bundle rules."""
         manager = AdapterManager(
             bundle_transport_factory=_bundle_transport_factory,
         )
@@ -789,8 +775,6 @@ class AdapterManagerTests(unittest.TestCase):
         self.assertEqual(
             diagnostics["included_rule_kinds"],
             [
-                "tcp_forward",
-                "udp_forward",
                 "tcp_relay",
                 "udp_raw_bridge",
                 "udp_broadcast_forward",
@@ -837,6 +821,13 @@ class AdapterManagerTests(unittest.TestCase):
         self.assertGreater(lgc["port"], 0)
         self.assertTrue(lgc["tcp_available"])
         self.assertTrue(lgc["udp_available"])
+        self.assertEqual(diagnostics["shared_local_game_port"], status.bind_port)
+        self.assertEqual(diagnostics["tcp_rule_id"], "s_join_tcp_relay")
+        self.assertEqual(diagnostics["udp_rule_id"], "s_join_udp_raw")
+        self.assertEqual(
+            diagnostics["broadcast_helper_rule_id"],
+            "s_join_udp_broadcast",
+        )
 
     def test_join_no_target_local_game_connection_is_not_room_id(self):
         """local_game_connection port must never equal any room-id-like value."""
@@ -923,8 +914,41 @@ class AdapterManagerTests(unittest.TestCase):
         self.assertTrue(lgc["tcp_available"])
         self.assertTrue(lgc["udp_available"])
         raw_rules = [r for r in diagnostics["rules"] if r["kind"] == "udp_raw_bridge"]
+        tcp_rules = [r for r in diagnostics["rules"] if r["kind"] == "tcp_relay"]
+        self.assertEqual(len(tcp_rules), 1)
         self.assertEqual(len(raw_rules), 1)
+        self.assertEqual(tcp_rules[0]["local_bind_port"], status.bind_port)
         self.assertEqual(raw_rules[0]["local_bind_port"], status.bind_port)
+
+    def test_join_bind_conflict_is_exposed_in_diagnostics(self):
+        occupied = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen(1)
+        port = occupied.getsockname()[1]
+        self.addCleanup(occupied.close)
+        manager = AdapterManager(
+            bundle_transport_factory=_bundle_transport_factory,
+        )
+        manager.configure(
+            "s_conflict",
+            AdapterConfig(
+                enabled=True,
+                adapter_type="bundle",
+                bind_host="127.0.0.1",
+                bind_port=port,
+                target_host="127.0.0.1",
+                target_port=0,
+            ),
+        )
+
+        status = manager.start("s_conflict")
+
+        self.assertEqual(status.status, "error")
+        diagnostics = status.payload_diagnostics
+        self.assertEqual(diagnostics["failed_rule_kind"], "tcp_relay")
+        self.assertEqual(diagnostics["bind_conflict"]["port"], port)
+        self.assertEqual(diagnostics["bind_results"][0]["status"], "conflict")
+        self.assertIn("Failed to bind TCP relay listener", diagnostics["last_error"])
 
     def test_udp_listener_exists_in_join_no_target(self):
         """A real UDP listener exists on the broadcast port for join no-target."""

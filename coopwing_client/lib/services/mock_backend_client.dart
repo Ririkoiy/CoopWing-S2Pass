@@ -7,6 +7,7 @@ import '../models/backend_api_models.dart';
 import '../models/backend_health.dart';
 import '../models/doctor_report.dart';
 import '../models/game_profile.dart';
+import '../models/nic_api_models.dart';
 import '../models/server_preset.dart';
 import 'backend_client.dart';
 
@@ -52,6 +53,8 @@ class MockBackendClient implements BackendClient {
   final List<DoctorReport> _reports = [];
   bool _lanDiscoveryRunning = false;
   DoctorStatus _doctorStatus = DoctorStatus.idle;
+  NicManagedSecondaryMarker? _managedSecondary;
+  NicManagedCoexistenceMarker? _managedCoexistence;
 
   late AppSettings _settings = const AppSettings(
     defaultServerId: 'default_relay',
@@ -324,7 +327,18 @@ class MockBackendClient implements BackendClient {
       secondaryIpBindAddress: current.secondaryIpBindAddress,
       secondaryIpInterfaceIndex: current.secondaryIpInterfaceIndex,
       secondaryIpInterfaceAlias: current.secondaryIpInterfaceAlias,
+      secondaryIpCapabilityStatus: current.secondaryIpCapabilityStatus,
+      secondaryIpCapabilityAddress: current.secondaryIpCapabilityAddress,
+      secondaryIpCapabilityInterfaceIndex:
+          current.secondaryIpCapabilityInterfaceIndex,
+      secondaryIpCapabilityInterfaceAlias:
+          current.secondaryIpCapabilityInterfaceAlias,
+      secondaryIpCapabilityReason: current.secondaryIpCapabilityReason,
+      secondaryIpAdvertiseStatus: current.secondaryIpAdvertiseStatus,
+      secondaryIpAdvertiseReason: current.secondaryIpAdvertiseReason,
+      secondaryIpGameAddressUsed: current.secondaryIpGameAddressUsed,
       adapterBindMode: current.adapterBindMode,
+      advertisedAddress: current.advertisedAddress,
     );
     _sessions[index] = stopped;
     _sessionLogs[sessionId]?.add(
@@ -443,6 +457,410 @@ class MockBackendClient implements BackendClient {
         ),
       ],
     );
+  }
+
+  @override
+  Future<NicObservedState> getNicObservedState() async {
+    await _mockDelay();
+    return NicObservedState.fromJson(_mockNicObservedStateJson());
+  }
+
+  @override
+  Future<NicManagedState> getNicManagedState() async {
+    await _mockDelay();
+    return NicManagedState(
+      schemaVersion: '0.5-C4b',
+      managedSecondary: _managedSecondary,
+      managedCoexistence: _managedCoexistence,
+      commandsExecuted: const [],
+    );
+  }
+
+  @override
+  Future<NicDryRunResult> previewNicChanges({
+    required String selectedAdapterGuid,
+    required String candidateSecondaryIpv4,
+    int? candidatePrefixLength,
+    bool crossSubnetOverrideEnabled = false,
+  }) async {
+    await _mockDelay();
+    final adapterFound =
+        selectedAdapterGuid == '{AAAA1111-0000-0000-0000-000000000001}';
+    final sameSubnet = candidateSecondaryIpv4.startsWith('192.168.5.');
+    final crossSubnetBlocked =
+        adapterFound && !sameSubnet && !crossSubnetOverrideEnabled;
+    final blockedReasons = <String>[
+      if (!adapterFound) 'selected_adapter_not_found',
+      if (crossSubnetBlocked) 'cross_subnet_locked',
+    ];
+    final canProceed = blockedReasons.isEmpty;
+    final blockedOptionalChanges = <String>[
+      if (canProceed) 'coexistence_state_unknown_modification_blocked',
+    ];
+    final effectivePrefix = candidatePrefixLength ?? 24;
+    final riskLevel = !canProceed
+        ? 'blocked'
+        : (sameSubnet ? 'medium' : 'high');
+    final warnings = <String>[
+      if (crossSubnetBlocked)
+        'candidate is cross-subnet; locked by default '
+            '(Advanced experimental override required)',
+      if (!sameSubnet && crossSubnetOverrideEnabled)
+        'HIGH RISK: cross-subnet override enabled',
+      if (canProceed)
+        'dhcpstaticipcoexistence state unknown; will not plan to modify it',
+    ];
+    final managedSecondary = canProceed
+        ? <String, Object?>{
+            'ip_address': candidateSecondaryIpv4,
+            'prefix_length': effectivePrefix,
+            'skip_as_source': true,
+            'interface_index': 18,
+            'adapter_guid': selectedAdapterGuid,
+          }
+        : null;
+    final restorePreview = <String, Object?>{
+      'would_remove_secondary_ipv4': managedSecondary,
+      'would_revert_coexistence': false,
+      'coexistence_revert_to': null,
+      'explicitly_excludes': [
+        'default_route',
+        'primary_ipv4',
+        'dhcp_enabled',
+        'user_existing_secondary_ipv4',
+      ],
+      'note': 'preview only; not executed',
+    };
+    final managedPreview = <String, Object?>{
+      'adapter_guid': selectedAdapterGuid,
+      'managed_secondary_ipv4': managedSecondary,
+      'coexistence_changed_by_us': false,
+      'coexistence_revert_to': null,
+    };
+    final plan = <String, Object?>{
+      'selected_adapter_guid': selectedAdapterGuid,
+      'candidate_secondary_ipv4': candidateSecondaryIpv4,
+      'candidate_prefix_length': effectivePrefix,
+      'is_valid_candidate': canProceed,
+      'is_same_subnet': sameSubnet,
+      'cross_subnet_locked': crossSubnetBlocked,
+      'cross_subnet_override_enabled': crossSubnetOverrideEnabled,
+      'requires_admin': canProceed,
+      'will_modify_nic': canProceed,
+      'planned_changes': canProceed
+          ? [
+              {
+                'kind': 'add_secondary_ip',
+                'description':
+                    'Add Secondary IPv4 $candidateSecondaryIpv4/'
+                    '$effectivePrefix with SkipAsSource=True',
+                'managed': true,
+                'params': managedSecondary,
+              },
+            ]
+          : <Object?>[],
+      'managed_state_preview': managedPreview,
+      'restore_preview': restorePreview,
+      'warnings': warnings,
+      'errors': <String>[],
+      'blocked_reasons': blockedReasons,
+      'blocked_optional_changes': blockedOptionalChanges,
+      'will_not_do': [
+        'will_not_modify_protocol',
+        'will_not_modify_gameplay_relay_path',
+        'will_not_modify_default_route',
+        'will_not_auto_execute_nic_mutation',
+      ],
+      'risk_level': riskLevel,
+      'requires_explicit_confirmation': canProceed,
+    };
+    return NicDryRunResult.fromJson({
+      'snapshot': adapterFound
+          ? {
+              'adapter_guid': selectedAdapterGuid,
+              'adapter_alias': 'Ethernet',
+              'interface_index': 18,
+              'observed_at': 1234.5,
+              'original_primary_ipv4': '192.168.5.42',
+              'original_primary_prefix_length': 24,
+            }
+          : null,
+      'dry_run_plan': plan,
+      'managed_state_preview': managedPreview,
+      'restore_preview': restorePreview,
+      'warnings': warnings,
+      'errors': <String>[],
+      'blocked_reasons': blockedReasons,
+      'blocked_optional_changes': blockedOptionalChanges,
+      'will_not_do': plan['will_not_do'],
+      'risk_level': riskLevel,
+      'requires_admin': canProceed,
+      'requires_explicit_confirmation': canProceed,
+      'diagnostics': <String>[],
+      'last_error': null,
+    });
+  }
+
+  @override
+  Future<NicAddSecondaryIpResult> addNicSecondaryIp({
+    required String selectedAdapterGuid,
+    required String candidateSecondaryIpv4,
+    int? candidatePrefixLength,
+    required bool explicitConfirmation,
+    String? confirmationText,
+  }) async {
+    await _mockDelay();
+    final adapterFound =
+        selectedAdapterGuid == '{AAAA1111-0000-0000-0000-000000000001}';
+    final sameSubnet = candidateSecondaryIpv4.startsWith('192.168.5.');
+    final prefix = candidatePrefixLength ?? 24;
+
+    String status;
+    final blockedReasons = <String>[];
+    if (!explicitConfirmation) {
+      status = 'add_rejected';
+      blockedReasons.add('explicit_confirmation_required');
+    } else if (!adapterFound) {
+      status = 'add_rejected';
+      blockedReasons.add('selected_adapter_not_found');
+    } else if (!sameSubnet) {
+      status = 'add_rejected';
+      blockedReasons.add('cross_subnet_locked');
+    } else {
+      status = 'added';
+    }
+    final added = status == 'added';
+
+    final marker = added
+        ? <String, Object?>{
+            'ip_address': candidateSecondaryIpv4,
+            'prefix_length': prefix,
+            'skip_as_source': true,
+            'interface_index': 18,
+            'adapter_guid': selectedAdapterGuid,
+            'policy_store': 'ActiveStore',
+          }
+        : null;
+    if (marker != null) {
+      _managedSecondary = NicManagedSecondaryMarker.fromJson(marker);
+    }
+
+    return NicAddSecondaryIpResult.fromJson(<String, Object?>{
+      'schema_version': '0.5-C2',
+      'status': status,
+      'ok': added,
+      'added': added,
+      'selected_adapter_guid': selectedAdapterGuid,
+      'candidate_secondary_ipv4': candidateSecondaryIpv4,
+      'candidate_prefix_length': prefix,
+      'explicit_confirmation': explicitConfirmation,
+      'requires_admin': added,
+      'needs_admin': false,
+      'mutation_attempted': added,
+      'rollback_attempted': false,
+      'rollback_succeeded': null,
+      'last_error': null,
+      'blocked_reasons': blockedReasons,
+      'warnings': <String>[],
+      'errors': <String>[],
+      'candidate_present': added ? true : null,
+      'skip_as_source_verified': added ? true : null,
+      'primary_ipv4_unchanged': added ? true : null,
+      'dhcp_unchanged': added ? true : null,
+      'default_route_unchanged': added ? true : null,
+      'managed_state_marker': marker,
+      'managed_state_preview': <String, Object?>{
+        'adapter_guid': selectedAdapterGuid,
+        'managed_secondary_ipv4': marker,
+      },
+      'restore_preview': <String, Object?>{
+        'would_remove_secondary_ipv4': marker,
+        'note': 'preview only; not executed',
+      },
+      'post_state': added
+          ? <String, Object?>{
+              'adapter_guid': selectedAdapterGuid,
+              'primary_ipv4': '192.168.5.42',
+              'existing_secondary_ipv4': [marker],
+            }
+          : null,
+      'commands_executed': added ? ['add_secondary_ip'] : <String>[],
+      'will_not_do': const [
+        'will_not_modify_default_route',
+        'will_not_modify_primary_ipv4',
+        'will_not_modify_dhcpstaticipcoexistence',
+        'will_not_restore',
+      ],
+      'restore_not_implemented_note':
+          'real restore is not implemented in v0.5-C2',
+    });
+  }
+
+  @override
+  Future<NicEnableCoexistenceResult> enableNicCoexistence({
+    required String selectedAdapterGuid,
+    required bool explicitConfirmation,
+    int? expectedInterfaceIndex,
+    String? expectedCurrentState,
+    String? confirmationText,
+  }) async {
+    await _mockDelay();
+    final adapterFound =
+        selectedAdapterGuid == '{AAAA1111-0000-0000-0000-000000000001}';
+    // Mock observed coexistence state for the demo adapter is "disabled".
+    String status;
+    final blockedReasons = <String>[];
+    if (!adapterFound) {
+      status = 'enable_rejected';
+      blockedReasons.add('selected_adapter_not_found');
+    } else if (!explicitConfirmation) {
+      status = 'enable_rejected';
+      blockedReasons.add('explicit_confirmation_required');
+    } else {
+      status = 'enabled';
+    }
+    final changed = status == 'enabled';
+    final marker = changed
+        ? <String, Object?>{
+            'coexistence_changed_by_us': true,
+            'coexistence_revert_to': 'disabled',
+            'command_scope': 'per_interface',
+            'adapter_guid': selectedAdapterGuid,
+            'interface_index': 18,
+          }
+        : null;
+    if (marker != null) {
+      _managedCoexistence = NicManagedCoexistenceMarker.fromJson(marker);
+    }
+    return NicEnableCoexistenceResult.fromJson(<String, Object?>{
+      'schema_version': '0.5-C2.6',
+      'status': status,
+      'ok': changed,
+      'changed': changed,
+      'selected_adapter_guid': selectedAdapterGuid,
+      'interface_index': 18,
+      'command_scope': 'per_interface',
+      'command_scope_note':
+          'dhcpstaticipcoexistence is a per-interface Windows IPv4 setting; '
+          'applied only to the selected adapter with store=active.',
+      'requires_admin': changed,
+      'needs_admin': false,
+      'explicit_confirmation': explicitConfirmation,
+      'original_coexistence_state': 'disabled',
+      'coexistence_state': changed ? 'enabled' : 'disabled',
+      'mutation_attempted': changed,
+      'rollback_attempted': false,
+      'rollback_succeeded': null,
+      'last_error': null,
+      'manual_warning': null,
+      'blocked_reasons': blockedReasons,
+      'warnings': changed
+          ? const [
+              'no Add Secondary IP was executed in this step',
+              'Restore is not implemented in this step',
+            ]
+          : <String>[],
+      'errors': <String>[],
+      'coexistence_enabled': changed ? true : null,
+      'primary_ipv4_unchanged': changed ? true : null,
+      'dhcp_unchanged': changed ? true : null,
+      'default_route_unchanged': changed ? true : null,
+      'existing_secondary_unchanged': changed ? true : null,
+      'managed_state_marker': marker,
+      'commands_executed': changed ? ['enable_coexistence'] : <String>[],
+      'will_not_do': const [
+        'will_not_modify_default_route',
+        'will_not_modify_primary_ipv4',
+        'will_not_add_secondary_ip',
+        'will_not_restore',
+      ],
+      'restore_not_implemented_note': 'Restore is not implemented in v0.5-C2.6',
+    });
+  }
+
+  @override
+  Future<NicRestoreManagedResult> restoreNicManaged({
+    required String selectedAdapterGuid,
+    required bool explicitConfirmation,
+    bool restoreCoexistenceIfManaged = true,
+    int? expectedInterfaceIndex,
+    String? expectedManagedIp,
+    String? confirmationText,
+  }) async {
+    await _mockDelay();
+    final adapterFound =
+        selectedAdapterGuid == '{AAAA1111-0000-0000-0000-000000000001}';
+    if (!adapterFound) {
+      return NicRestoreManagedResult.fromJson(<String, Object?>{
+        'status': 'failed',
+        'ok': false,
+        'selected_adapter_guid': selectedAdapterGuid,
+        'mutation_attempted': false,
+        'secondary_remove_attempted': false,
+        'coexistence_revert_attempted': false,
+        'managed_marker_found': false,
+        'coexistence_marker_found': false,
+        'blocked_reasons': ['selected_adapter_not_found'],
+        'warnings': <String>[],
+        'commands_executed': <String>[],
+        'will_not_do': <String>[],
+      });
+    }
+    if (!explicitConfirmation) {
+      return NicRestoreManagedResult.fromJson(<String, Object?>{
+        'status': 'failed',
+        'ok': false,
+        'selected_adapter_guid': selectedAdapterGuid,
+        'mutation_attempted': false,
+        'secondary_remove_attempted': false,
+        'coexistence_revert_attempted': false,
+        'managed_marker_found': false,
+        'coexistence_marker_found': false,
+        'blocked_reasons': ['explicit_confirmation_required'],
+        'warnings': <String>[],
+        'commands_executed': <String>[],
+        'will_not_do': <String>[],
+      });
+    }
+    // Mock: the demo session has a managed Secondary IP marker; coexistence is
+    // reverted only when the mock holds a coexistence marker (it does here).
+    final result = NicRestoreManagedResult.fromJson(<String, Object?>{
+      'schema_version': '0.5-C3',
+      'status': 'restored',
+      'ok': true,
+      'selected_adapter_guid': selectedAdapterGuid,
+      'interface_index': 18,
+      'mutation_attempted': true,
+      'secondary_remove_attempted': true,
+      'secondary_removed': true,
+      'coexistence_revert_attempted': restoreCoexistenceIfManaged,
+      'coexistence_reverted': restoreCoexistenceIfManaged ? true : null,
+      'managed_marker_found': true,
+      'coexistence_marker_found': restoreCoexistenceIfManaged,
+      'last_error': null,
+      'blocked_reasons': <String>[],
+      'warnings': <String>[],
+      'managed_secondary_absent': true,
+      'primary_ipv4_unchanged': true,
+      'dhcp_unchanged': true,
+      'default_route_unchanged': true,
+      'user_existing_secondary_preserved': true,
+      'coexistence_expected_state_verified': restoreCoexistenceIfManaged
+          ? true
+          : null,
+      'commands_executed': restoreCoexistenceIfManaged
+          ? ['remove_managed_secondary_ip', 'revert_managed_coexistence']
+          : ['remove_managed_secondary_ip'],
+      'will_not_do': const [
+        'will_not_remove_user_existing_secondary_ip',
+        'will_not_perform_snapshot_full_rollback',
+      ],
+    });
+    _managedSecondary = null;
+    if (restoreCoexistenceIfManaged) {
+      _managedCoexistence = null;
+    }
+    return result;
   }
 
   @override
@@ -878,6 +1296,34 @@ class MockBackendClient implements BackendClient {
               adapterStatus!.bindHost == '127.0.0.1'
           ? null
           : adapterStatus.bindHost,
+      secondaryIpCapabilityStatus:
+          adapterStatus?.bindHost == null ||
+              adapterStatus!.bindHost == '127.0.0.1'
+          ? 'unavailable'
+          : 'advertised',
+      secondaryIpCapabilityAddress:
+          adapterStatus?.bindHost == null ||
+              adapterStatus!.bindHost == '127.0.0.1'
+          ? null
+          : adapterStatus.bindHost,
+      secondaryIpCapabilityReason:
+          adapterStatus?.bindHost == null ||
+              adapterStatus!.bindHost == '127.0.0.1'
+          ? 'no_managed_secondary_ip'
+          : 'managed_secondary_ip_bind_verified',
+      secondaryIpAdvertiseStatus:
+          adapterStatus?.bindHost == null ||
+              adapterStatus!.bindHost == '127.0.0.1'
+          ? 'localhost_fallback'
+          : 'advertised',
+      secondaryIpAdvertiseReason:
+          adapterStatus?.bindHost == null ||
+              adapterStatus!.bindHost == '127.0.0.1'
+          ? 'no_managed_secondary_ip'
+          : 'managed_secondary_ip_bind_verified',
+      secondaryIpGameAddressUsed:
+          adapterStatus?.bindHost != null &&
+          adapterStatus!.bindHost != '127.0.0.1',
       adapterBindMode:
           adapterStatus?.bindHost == null ||
               adapterStatus!.bindHost == '127.0.0.1'
@@ -891,52 +1337,119 @@ class MockBackendClient implements BackendClient {
     if (!config.enabled) {
       return const AdapterStatus(enabled: false, status: 'disabled');
     }
-    final bindPort = config.bindPort > 0 ? config.bindPort : 59000;
     final isBundle = config.adapterType == 'bundle';
+    final isCreateBundle = isBundle && (config.targetPort ?? 0) > 0;
+    final bindPort = isCreateBundle
+        ? config.targetPort!
+        : (config.bindPort > 0 ? config.bindPort : 59000);
     final diag = <String, Object?>{
-      'local_game_connection': {'host': config.bindHost, 'port': bindPort},
+      'local_game_connection': {
+        'host': isCreateBundle ? config.targetHost : config.bindHost,
+        'port': bindPort,
+        'tcp_available': isBundle,
+        'udp_available': true,
+      },
     };
     if (isBundle) {
       final broadcastPort = bindPort + 1;
+      final rawBindPort = isCreateBundle ? bindPort + 2 : bindPort;
+      const tcpRuleId = 'mock_tcp_relay';
+      const udpRuleId = 'mock_udp_raw';
+      const broadcastRuleId = 'mock_broadcast';
       diag['included_rule_kinds'] = [
-        'tcp_forward',
-        'udp_forward',
+        'tcp_relay',
+        'udp_raw_bridge',
         'udp_broadcast_forward',
       ];
+      diag['shared_local_game_port'] = bindPort;
+      diag['tcp_rule_id'] = tcpRuleId;
+      diag['udp_rule_id'] = udpRuleId;
+      diag['broadcast_helper_rule_id'] = broadcastRuleId;
+      diag['started_rule_ids'] = [tcpRuleId, udpRuleId, broadcastRuleId];
       diag['udp_broadcast_bind_port'] = broadcastPort;
       diag['udp_broadcast_lan_discovery_included'] = true;
       diag['broadcast_only_forwarding'] = false;
+      diag['last_error'] = null;
+      diag['discovery_helper_connection'] = {
+        'host': config.bindHost,
+        'port': broadcastPort,
+        'udp_available': true,
+      };
       diag['rules'] = [
         {
-          'id': 'mock_tcp',
-          'kind': 'tcp_forward',
+          'id': tcpRuleId,
+          'kind': 'tcp_relay',
           'local_bind_host': config.bindHost,
-          'local_bind_port': bindPort,
-          'remote_target_host': config.targetHost,
-          'remote_target_port': config.targetPort,
+          'local_bind_port': isCreateBundle ? 0 : bindPort,
+          if (isCreateBundle) 'remote_target_host': config.targetHost,
+          if (isCreateBundle) 'remote_target_port': bindPort,
           'running': true,
-          'stats': <String, Object?>{},
+          'bind_result': {
+            'status': 'bound',
+            'host': config.bindHost,
+            'port': isCreateBundle ? 0 : bindPort,
+          },
+          'stats': <String, Object?>{
+            'packets_from_game': 0,
+            'packets_to_transport': 0,
+            'packets_from_transport': 0,
+            'packets_to_game': 0,
+            'last_error': null,
+          },
+          'last_error': null,
         },
         {
-          'id': 'mock_udp',
-          'kind': 'udp_forward',
+          'id': udpRuleId,
+          'kind': 'udp_raw_bridge',
           'local_bind_host': config.bindHost,
-          'local_bind_port': bindPort,
-          'remote_target_host': config.targetHost,
-          'remote_target_port': config.targetPort,
+          'local_bind_port': rawBindPort,
+          if (isCreateBundle) 'remote_target_host': config.targetHost,
+          if (isCreateBundle) 'remote_target_port': bindPort,
           'running': true,
-          'stats': <String, Object?>{},
+          'bind_result': {
+            'status': 'bound',
+            'host': config.bindHost,
+            'port': rawBindPort,
+          },
+          'stats': <String, Object?>{
+            'packets_from_game': 0,
+            'packets_to_transport': 0,
+            'packets_from_transport': 0,
+            'packets_to_game': 0,
+            'last_error': null,
+          },
+          'last_error': null,
         },
         {
-          'id': 'mock_broadcast',
+          'id': broadcastRuleId,
           'kind': 'udp_broadcast_forward',
           'local_bind_host': config.bindHost,
           'local_bind_port': broadcastPort,
           'remote_target_host': config.targetHost,
           'remote_target_port': config.targetPort,
           'running': true,
-          'stats': <String, Object?>{},
+          'bind_result': {
+            'status': 'bound',
+            'host': config.bindHost,
+            'port': broadcastPort,
+          },
+          'stats': <String, Object?>{
+            'packets_from_game': 0,
+            'packets_to_transport': 0,
+            'packets_from_transport': 0,
+            'packets_to_game': 0,
+            'last_error': null,
+          },
+          'last_error': null,
         },
+      ];
+      diag['bind_results'] = [
+        for (final rule in diag['rules']! as List<Map<String, Object?>>)
+          {
+            'rule_id': rule['id'],
+            'rule_kind': rule['kind'],
+            ...(rule['bind_result']! as Map<String, Object?>),
+          },
       ];
     }
     return AdapterStatus(
@@ -1156,4 +1669,48 @@ class MockBackendClient implements BackendClient {
   void dispose() {
     _events.close();
   }
+}
+
+Map<String, Object?> _mockNicObservedStateJson() {
+  return {
+    'adapters': [
+      {
+        'adapter_guid': '{AAAA1111-0000-0000-0000-000000000001}',
+        'adapter_alias': 'Ethernet',
+        'interface_index': 18,
+        'adapter_description': 'Mock Intel Ethernet',
+        'status': 'Up',
+        'dhcp_enabled': true,
+        'primary_ipv4': '192.168.5.42',
+        'primary_prefix_length': 24,
+        'existing_secondary_ipv4': [
+          {
+            'ip_address': '192.168.5.99',
+            'prefix_length': 24,
+            'skip_as_source': true,
+            'source': 'ActiveStore',
+          },
+        ],
+        'default_route': {
+          'gateway': '192.168.5.1',
+          'interface_index': 18,
+          'metric': 25,
+          'route_digest': '0.0.0.0/0|if=18|gw=192.168.5.1|metric=25',
+        },
+        'dhcpstaticipcoexistence_state': 'unknown',
+        'broadcast_candidates': {
+          'limited_broadcast': '255.255.255.255',
+          'directed_broadcast': '192.168.5.255',
+          'network_address': '192.168.5.0',
+        },
+        'field_errors': <String, String>{},
+      },
+    ],
+    'unmanaged_secondary_candidates': <Object?>[],
+    'unmanaged_coexistence_candidates': <Object?>[],
+    'selected_adapter_guid': '{AAAA1111-0000-0000-0000-000000000001}',
+    'observed_at': 1234.5,
+    'diagnostics': <String>[],
+    'last_error': null,
+  };
 }

@@ -28,14 +28,14 @@ void main() {
     );
   });
 
-  testWidgets('v0.4 Preview shell renders Bundle dashboard', (tester) async {
+  testWidgets('v0.5 Preview shell renders Bundle dashboard', (tester) async {
     Localization().setLanguage(Language.en);
     await tester.pumpWidget(const S2PassPreviewApp());
     await tester.pumpAndSettle();
 
     expect(find.text('Co-opWinG'), findsWidgets);
     expect(
-      find.text('Co-opWinG v0.4 Preview / Generic TCP+UDP Bundle'),
+      find.text('Co-opWinG v0.5 Preview / Generic TCP+UDP Bundle'),
       findsWidgets,
     );
     expect(find.textContaining('Version:'), findsNothing);
@@ -57,6 +57,24 @@ void main() {
       find.text('Create or join a relay-only multi-peer room.'),
       findsOneWidget,
     );
+    expect(
+      find.textContaining(
+        'Create or join a v0.5 Preview room through the local backend',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('v0.4 Preview'), findsNothing);
+  });
+
+  testWidgets('Room Connection v0.5 Preview copy is localized in Chinese', (
+    tester,
+  ) async {
+    Localization().setLanguage(Language.zh);
+    await tester.pumpWidget(const S2PassPreviewApp());
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('通过本地后端创建或加入 v0.5 Preview 房间'), findsOneWidget);
+    expect(find.textContaining('v0.4 Preview'), findsNothing);
   });
 
   testWidgets('My Games add form fills defaults from exe path', (tester) async {
@@ -116,7 +134,7 @@ void main() {
     expect(find.text('Provide a .exe executable path.'), findsOneWidget);
   });
 
-  testWidgets('Doctor Settings and About copy reflects v0.4 Bundle scope', (
+  testWidgets('Doctor Settings and About copy reflects v0.5 Bundle scope', (
     tester,
   ) async {
     Localization().setLanguage(Language.en);
@@ -147,7 +165,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Generic UDP relay validation'), findsNothing);
     expect(find.textContaining('does not support TCP'), findsNothing);
-    expect(find.textContaining('Co-opWinG v0.4 Preview'), findsWidgets);
+    expect(find.textContaining('Co-opWinG v0.5 Preview'), findsWidgets);
     expect(find.textContaining('Generic TCP+UDP Bundle'), findsWidgets);
     expect(
       find.textContaining(

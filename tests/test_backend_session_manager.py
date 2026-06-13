@@ -26,7 +26,6 @@ from backend.session_manager import (
     RUNNER_MODE_ENV,
     SessionManager,
 )
-from secondary_ip_manager import AdapterBindDecision
 
 
 class FakeCoreHandle:
@@ -455,18 +454,24 @@ class TestSessionManager(unittest.TestCase):
                 "adapters.core_transport_adapter.CoreTransportAdapter",
                 FakeCoreTransport,
             ):
-                mgr = SessionManager(runner_mode="real_core")
-                info = mgr.create_session({
-                    "server_host": "127.0.0.1",
-                    "player_name": "CreatorA",
-                    "adapter_config": {
-                        "enabled": True,
-                        "adapter_type": "local_udp_bridge",
-                        "bind_host": "203.0.113.1",
-                        "bind_port": 40100,
-                    },
-                })
-                logs = mgr.get_logs(info.session_id)
+                with mock.patch(
+                    "backend.adapter_manager.LocalUdpBridgeAdapter"
+                ) as adapter_cls:
+                    adapter_cls.return_value.start.side_effect = OSError(
+                        "mock bind failure"
+                    )
+                    mgr = SessionManager(runner_mode="real_core")
+                    info = mgr.create_session({
+                        "server_host": "127.0.0.1",
+                        "player_name": "CreatorA",
+                        "adapter_config": {
+                            "enabled": True,
+                            "adapter_type": "local_udp_bridge",
+                            "bind_host": "203.0.113.1",
+                            "bind_port": 40100,
+                        },
+                    })
+                    logs = mgr.get_logs(info.session_id)
 
         self.assertEqual(info.status, "running")
         self.assertEqual(info.adapter_status.status, "error")
@@ -602,14 +607,9 @@ class TestSessionManager(unittest.TestCase):
         for key in ("relay_token", "core", "loop", "transport", "socket", "thread", "task"):
             self.assertFalse(_dict_contains_key(payload, key), key)
 
-    def test_adapter_bind_calls_manager(self):
-        secondary = FakeSecondaryIpManager(
-            AdapterBindDecision(
-                bind_host="192.168.1.250",
-                secondary_ip_enabled=True,
-                fallback_used=False,
-            )
-        )
+    def test_legacy_secondary_ip_request_does_not_call_mutating_manager(self):
+        secondary = mock.Mock()
+        secondary.has_ip_mutation_permission.return_value = False
         mgr = SessionManager(secondary_ip_manager=secondary)
 
         info = mgr.create_session({
@@ -629,25 +629,16 @@ class TestSessionManager(unittest.TestCase):
             },
         })
 
-        self.assertEqual(
-            secondary.calls,
-            [("192.168.1.250", "127.0.0.1", "Ethernet", 28)],
-        )
-        self.assertEqual(info.adapter_config.bind_host, "192.168.1.250")
-        self.assertTrue(info.adapter_config.secondary_ip_enabled)
-        self.assertTrue(info.secondary_ip_enabled)
+        secondary.choose_adapter_bind_host.assert_not_called()
+        self.assertEqual(info.adapter_config.bind_host, "127.0.0.1")
+        self.assertFalse(info.adapter_config.secondary_ip_enabled)
+        self.assertFalse(info.secondary_ip_enabled)
         self.assertFalse(info.secondary_ip_fallback_used)
-        self.assertEqual(info.to_dict()["secondary_ip_enabled"], True)
+        self.assertEqual(info.advertised_address.source, "localhost")
 
-    def test_fallback_used_if_non_admin(self):
-        secondary = FakeSecondaryIpManager(
-            AdapterBindDecision(
-                bind_host="127.0.0.1",
-                secondary_ip_enabled=False,
-                fallback_used=True,
-                warning="administrator privileges are required",
-            )
-        )
+    def test_legacy_secondary_request_does_not_imply_managed_marker(self):
+        secondary = mock.Mock()
+        secondary.has_ip_mutation_permission.return_value = False
         mgr = SessionManager(secondary_ip_manager=secondary)
 
         info = mgr.create_session({
@@ -663,21 +654,13 @@ class TestSessionManager(unittest.TestCase):
 
         self.assertEqual(info.adapter_config.bind_host, "127.0.0.1")
         self.assertFalse(info.secondary_ip_enabled)
-        self.assertTrue(info.secondary_ip_fallback_used)
-        self.assertEqual(
-            info.secondary_ip_warning,
-            "administrator privileges are required",
-        )
+        self.assertFalse(info.secondary_ip_fallback_used)
+        self.assertIsNone(info.secondary_ip_warning)
+        secondary.choose_adapter_bind_host.assert_not_called()
 
-    def test_warning_propagated(self):
-        secondary = FakeSecondaryIpManager(
-            AdapterBindDecision(
-                bind_host="127.0.0.1",
-                secondary_ip_enabled=False,
-                fallback_used=True,
-                warning="failed to add secondary IP: mock failure",
-            )
-        )
+    def test_legacy_secondary_request_cannot_set_warning_or_ownership(self):
+        secondary = mock.Mock()
+        secondary.has_ip_mutation_permission.return_value = False
         mgr = SessionManager(secondary_ip_manager=secondary)
 
         info = mgr.join_session({
@@ -694,11 +677,9 @@ class TestSessionManager(unittest.TestCase):
 
         data = info.to_dict()
         self.assertFalse(data["secondary_ip_enabled"])
-        self.assertTrue(data["secondary_ip_fallback_used"])
-        self.assertEqual(
-            data["secondary_ip_warning"],
-            "failed to add secondary IP: mock failure",
-        )
+        self.assertFalse(data["secondary_ip_fallback_used"])
+        self.assertIsNone(data["secondary_ip_warning"])
+        secondary.choose_adapter_bind_host.assert_not_called()
 
     # ------------------------------------------------------------------
     # create_session
@@ -1597,8 +1578,6 @@ class TestSessionManager(unittest.TestCase):
         self.assertEqual(
             diagnostics["included_rule_kinds"],
             [
-                "tcp_forward",
-                "udp_forward",
                 "tcp_relay",
                 "udp_raw_bridge",
                 "udp_broadcast_forward",

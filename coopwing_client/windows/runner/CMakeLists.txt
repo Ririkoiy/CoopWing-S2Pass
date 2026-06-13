@@ -16,6 +16,13 @@ add_executable(${BINARY_NAME} WIN32
   "runner.exe.manifest"
 )
 
+# Generate the executable's UAC manifest with a single requested execution
+# level. Adding requestedPrivileges to runner.exe.manifest would conflict with
+# MSVC's generated asInvoker UAC section.
+set_target_properties(${BINARY_NAME} PROPERTIES
+  VS_USER_PROPS "${CMAKE_CURRENT_SOURCE_DIR}/require_administrator.props"
+)
+
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})

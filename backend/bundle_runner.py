@@ -1,6 +1,7 @@
 """Local orchestration for starting and stopping forwarding adapter bundles."""
 from __future__ import annotations
 
+import errno
 import socket
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -48,14 +49,21 @@ def allocate_tcp_udp_port(bind_host: str) -> int:
         tcp_sock.close()
 
 
-def allocate_udp_port(bind_host: str, excluded_port: Optional[int] = None) -> int:
-    """Select an available UDP port distinct from *excluded_port*."""
+def allocate_udp_port(
+    bind_host: str,
+    excluded_port: Optional[int] = None,
+    excluded_ports: Optional[set[int]] = None,
+) -> int:
+    """Select an available UDP port distinct from excluded ports."""
+    excluded = set(excluded_ports or ())
+    if excluded_port is not None:
+        excluded.add(excluded_port)
     for _ in range(10):
         udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             udp_sock.bind((bind_host, 0))
             port = int(udp_sock.getsockname()[1])
-            if port != excluded_port:
+            if port not in excluded:
                 return port
         finally:
             udp_sock.close()
@@ -107,6 +115,7 @@ class BundleRunner:
             except Exception as exc:
                 stopped_ids, cleanup_errors = self._stop_started()
                 self._bundle_id = None
+                error_detail = f"{exc.__class__.__name__}: {exc}"
                 return BundleResult(
                     bundle_id=bundle.id,
                     status=BUNDLE_STATUS_FAILED,
@@ -114,7 +123,8 @@ class BundleRunner:
                     stopped_rule_ids=stopped_ids,
                     failed_rule_id=rule.id,
                     failed_rule_kind=rule.kind,
-                    error_detail=f"{exc.__class__.__name__}: {exc}",
+                    error_detail=error_detail,
+                    bind_conflict=_bind_conflict_details(rule, exc),
                     cleanup_errors=cleanup_errors,
                 )
             self._started.append((rule, adapter))
@@ -172,6 +182,13 @@ class BundleRunner:
                     running = False
             elif isinstance(is_running, bool):
                 running = is_running
+            bind_status = "not_running"
+            if running:
+                bind_status = (
+                    "not_applicable"
+                    if not local_port
+                    else "bound"
+                )
 
             rules.append({
                 "id": rule.id,
@@ -181,7 +198,13 @@ class BundleRunner:
                 "remote_target_host": rule.config.get("remote_target_host"),
                 "remote_target_port": rule.config.get("remote_target_port"),
                 "running": running,
+                "bind_result": {
+                    "status": bind_status,
+                    "host": local_host,
+                    "port": local_port,
+                },
                 "stats": stats,
+                "last_error": stats.get("last_error"),
             })
         return rules
 
@@ -332,3 +355,27 @@ def _optional_int(value: object) -> Optional[int]:
 
 def _selected_options(config: Dict[str, object], *keys: str) -> Dict[str, object]:
     return {key: config[key] for key in keys if key in config}
+
+
+def _bind_conflict_details(
+    rule: BundleRule,
+    exc: Exception,
+) -> Optional[Dict[str, object]]:
+    current: Optional[BaseException] = exc
+    while current is not None:
+        if isinstance(current, OSError):
+            error_code = current.errno
+            winerror = getattr(current, "winerror", None)
+            if error_code in {errno.EADDRINUSE, errno.EACCES} or winerror in {
+                10013,
+                10048,
+            }:
+                return {
+                    "rule_id": rule.id,
+                    "rule_kind": rule.kind,
+                    "host": rule.config.get("local_bind_host"),
+                    "port": rule.config.get("local_bind_port"),
+                    "reason": str(exc),
+                }
+        current = current.__cause__ or current.__context__
+    return None

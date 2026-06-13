@@ -8,6 +8,7 @@ import '../models/backend_api_models.dart';
 import '../models/doctor_report.dart';
 import '../services/backend_client.dart';
 import '../services/localization.dart';
+import 'nic_safety_panel.dart';
 
 enum _SessionMode { create, join }
 
@@ -71,17 +72,11 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
       TextEditingController(text: BackendBridgePanel.defaultGameBindHost);
   final TextEditingController _adapterTargetPortController =
       TextEditingController();
-  final TextEditingController _secondaryIpController = TextEditingController();
-  final TextEditingController _secondaryIpInterfaceController =
-      TextEditingController();
-  final TextEditingController _secondaryIpPrefixController =
-      TextEditingController(text: '24');
   final TextEditingController _pidController = TextEditingController();
 
   HealthStatus _health = HealthStatus.offline();
   LanDiscoveryStatus _lanDiscoveryStatus = LanDiscoveryStatus.stopped();
   List<LanPeerDto> _lanDiscoveryPeers = const [];
-  SecondaryIpRecommendation? _secondaryIpRecommendation;
   SessionInfo? _session;
   List<SessionEvent> _events = const [];
   BackendError? _error;
@@ -92,8 +87,6 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
   _SessionMode _mode = _SessionMode.create;
   _AdapterMode _adapterMode = _AdapterMode.bundle;
   bool _forceRelay = true;
-  bool _secondaryIpEnabledForNextSession = false;
-  Map<String, dynamic>? _secondaryIpStatus;
   List<ProcessPortCandidate> _processPortCandidates = const [];
   ProcessPortCandidate? _selectedProcessPortCandidate;
   String? _processPortHint;
@@ -101,6 +94,7 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
   bool _busy = false;
   bool _waitingForBackend = false;
   bool _pollingSession = false;
+  bool _rehydrationAttempted = false;
   Timer? _sessionPollTimer;
   Timer? _healthRetryTimer;
   int _healthRetryAttempts = 0;
@@ -108,7 +102,11 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
   bool get _backendOnline => _health.isOnline;
 
   bool get _sessionStatusIsActive {
-    return switch (_session?.status) {
+    return _isActiveSessionStatus(_session?.status);
+  }
+
+  static bool _isActiveSessionStatus(String? status) {
+    return switch (status) {
       'starting' ||
       'room_created' ||
       'room_joined' ||
@@ -129,16 +127,10 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
   }
 
   bool get _canCreate =>
-      !_busy &&
-      !_sessionStatusIsActive &&
-      _hasPlayerName &&
-      _hasValidGamePort;
+      !_busy && !_sessionStatusIsActive && _hasPlayerName && _hasValidGamePort;
 
   bool get _canJoin =>
-      !_busy &&
-      !_sessionStatusIsActive &&
-      _hasPlayerName &&
-      _hasRoomId;
+      !_busy && !_sessionStatusIsActive && _hasPlayerName && _hasRoomId;
   bool get _canReadSession => !_busy && _backendOnline && _session != null;
   bool get _canStop => !_busy && _backendOnline && _sessionStatusIsActive;
 
@@ -203,9 +195,6 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     _gameServerPortController.dispose();
     _adapterTargetHostController.dispose();
     _adapterTargetPortController.dispose();
-    _secondaryIpController.dispose();
-    _secondaryIpInterfaceController.dispose();
-    _secondaryIpPrefixController.dispose();
     _pidController.dispose();
     _sessionPollTimer?.cancel();
     _healthRetryTimer?.cancel();
@@ -286,8 +275,7 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
                   onStop: _stopSession,
                   onReset: _confirmResetDisplay,
                   onCopyRoomId: _copyRoomId,
-                  onCopyAdapterBind: _copyAdapterBind,
-                  onCopyAdapterTarget: _copyAdapterTarget,
+                  onCopyGameAddress: _copyGameAddress,
                   onCopyRelayRoot: _copyRelayRoot,
                   trafficRate: _trafficRate,
                 )
@@ -350,21 +338,7 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
                 onRefreshPeers: _refreshLanDiscoveryPeers,
               ),
               const SizedBox(height: 14),
-              _SecondaryIpSetupCard(
-                health: _health,
-                recommendation: _secondaryIpRecommendation,
-                session: session,
-                backendApiAddress:
-                    '${_backendHostController.text.trim()}:${_backendPortController.text.trim()}',
-                armedForNextSession: _secondaryIpEnabledForNextSession,
-                controlsEnabled: !_busy && !_sessionStatusIsActive,
-                onAutoSelect: _backendOnline ? _autoSelectSecondaryIp : null,
-                onEnable: _backendOnline
-                    ? _enableSecondaryIpForNextSession
-                    : null,
-                onRelease: (_backendOnline) ? _releaseSecondaryIp : null,
-                secondaryIpStatus: _secondaryIpStatus,
-              ),
+              NicSafetyPanel(client: widget.client, enabled: _backendOnline),
               const SizedBox(height: 14),
               _AdvancedBackendSettingsSection(
                 backendHostController: _backendHostController,
@@ -375,9 +349,6 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
                 gameServerHostController: _gameServerHostController,
                 gameServerPortController: _gameServerPortController,
                 adapterTargetHostController: _adapterTargetHostController,
-                secondaryIpController: _secondaryIpController,
-                secondaryIpInterfaceController: _secondaryIpInterfaceController,
-                secondaryIpPrefixController: _secondaryIpPrefixController,
                 adapterMode: _adapterMode,
                 onAdapterModeChanged: (mode) {
                   setState(() => _adapterMode = mode);
@@ -430,8 +401,7 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
             health: _health,
             onReset: _confirmResetDisplay,
             onCopyRoomId: _copyRoomId,
-            onCopyAdapterBind: _copyAdapterBind,
-            onCopyAdapterTarget: _copyAdapterTarget,
+            onCopyGameAddress: _copyGameAddress,
             onCopyRelayRoot: _copyRelayRoot,
             trafficRate: _trafficRate,
           ),
@@ -473,7 +443,15 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
         }
         if (_health.isOnline) {
           await _refreshLanDiscoveryStatusSnapshot();
-          await _refreshSecondaryIpRecommendationSnapshot();
+          // Rehydrate the current session from the backend once the backend
+          // is confirmed online. The backend is the source of truth, so a
+          // freshly (re)mounted panel recovers any live session instead of
+          // showing an empty card. Guarded to run at most once per mount and
+          // never to clobber an already-present session.
+          if (!_rehydrationAttempted) {
+            _rehydrationAttempted = true;
+            await _rehydrateActiveSession();
+          }
         }
       } on BackendError catch (error) {
         if (error.code == 'BACKEND_OFFLINE') {
@@ -486,6 +464,43 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
         rethrow;
       }
     }, requireOnline: false);
+  }
+
+  /// Rehydrate the current session from the backend when the panel mounts.
+  ///
+  /// The backend (and S2Pass Core) is the source of truth for session and
+  /// managed-marker state. When this widget is (re)created — e.g. the screen
+  /// remounts, or the app is reopened while the backend still has a live
+  /// session — we re-fetch the active session, its status, and its logs so
+  /// the current-session card, room id, diagnostics, and advertised address
+  /// (including any backend-decided Secondary IP bind) are restored from the
+  /// backend rather than lost with the previous widget State.
+  ///
+  /// This never infers ownership from observed NIC residue: it only reflects
+  /// what the backend reports for the existing session.
+  Future<void> _rehydrateActiveSession() async {
+    if (_session != null) return;
+    try {
+      final sessions = await widget.client.listSessions();
+      if (!mounted || _session != null || sessions.isEmpty) return;
+      SessionInfo? candidate;
+      for (final session in sessions) {
+        if (_isActiveSessionStatus(session.status)) {
+          candidate = session;
+          break;
+        }
+      }
+      candidate ??= sessions.first;
+      final events = await widget.client.getSessionLogs(candidate.sessionId);
+      if (!mounted || _session != null) return;
+      setState(() {
+        _applySessionSnapshot(candidate!, events);
+      });
+    } on BackendError {
+      // Best-effort rehydrate: backend offline / not yet ready is non-fatal.
+    } catch (_) {
+      // Ignore rehydration errors; the panel still functions without it.
+    }
   }
 
   Future<void> _createSession() async {
@@ -509,7 +524,6 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
           session,
           await widget.client.getSessionLogs(session.sessionId),
         );
-        _secondaryIpEnabledForNextSession = false;
       } on BackendError catch (error) {
         throw _actionError('Create room failed', error);
       }
@@ -538,7 +552,6 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
           session,
           await widget.client.getSessionLogs(session.sessionId),
         );
-        _secondaryIpEnabledForNextSession = false;
       } on BackendError catch (error) {
         throw _actionError('Join room failed', error);
       }
@@ -645,62 +658,16 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     });
   }
 
-  Future<void> _autoSelectSecondaryIp() async {
-    await _run(() async {
-      await _refreshSecondaryIpRecommendationSnapshot();
-      _applyRecommendedSecondaryIp();
-      _secondaryIpEnabledForNextSession = false;
-    }, pendingText: Localization().get('secondaryIpAutoSelecting'));
-  }
-
-  void _enableSecondaryIpForNextSession() {
-    final loc = Localization();
-    setState(() {
-      _error = null;
-      if (_secondaryIpController.text.trim().isEmpty) {
-        _applyRecommendedSecondaryIp();
-      }
-      if (_secondaryIpController.text.trim().isEmpty) {
-        _error = const BackendError(
-          code: 'INVALID_INPUT',
-          message: 'secondaryIpNoRecommendation',
-        );
-        _secondaryIpEnabledForNextSession = false;
-        return;
-      }
-      _secondaryIpEnabledForNextSession = true;
-      _pendingActionText = loc.get('secondaryIpEnabledForNextSession');
-    });
-    Future<void>.delayed(const Duration(milliseconds: 700), () {
-      if (!mounted) return;
-      setState(() {
-        if (_pendingActionText == loc.get('secondaryIpEnabledForNextSession')) {
-          _pendingActionText = null;
-        }
-      });
-    });
-  }
-
   Future<void> _copyRoomId() async {
     final roomId = _session?.roomId;
     if (roomId == null || roomId.isEmpty) return;
     await _copyText(roomId);
   }
 
-  Future<void> _copyAdapterBind() async {
-    final adapterStatus = _session?.adapterStatus;
-    final host = adapterStatus?.bindHost;
-    final port = adapterStatus?.bindPort;
-    if (host == null || port == null) return;
-    await _copyText('$host:$port');
-  }
-
-  Future<void> _copyAdapterTarget() async {
-    final adapterStatus = _session?.adapterStatus;
-    final host = adapterStatus?.targetHost;
-    final port = adapterStatus?.targetPort;
-    if (host == null || port == null) return;
-    await _copyText('$host:$port');
+  Future<void> _copyGameAddress() async {
+    final address = _session?.displayedGameAddress;
+    if (address == null) return;
+    await _copyText(address);
   }
 
   Future<void> _copyRelayRoot() async {
@@ -867,10 +834,10 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
       _adapterMode = _AdapterMode.bundle;
       _gameServerPortController.clear();
       _adapterTargetPortController.clear();
-      _adapterTargetHostController.text = BackendBridgePanel.defaultGameBindHost;
+      _adapterTargetHostController.text =
+          BackendBridgePanel.defaultGameBindHost;
       _selectedProcessPortCandidate = null;
       _processPortCandidates = const [];
-      _secondaryIpEnabledForNextSession = false;
     });
     _syncSessionPolling();
   }
@@ -905,73 +872,6 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     }
   }
 
-  Future<void> _refreshSecondaryIpRecommendationSnapshot() async {
-    try {
-      _secondaryIpRecommendation = await widget.client
-          .getSecondaryIpRecommendation();
-    } catch (error) {
-      _secondaryIpRecommendation = SecondaryIpRecommendation.unavailable(
-        backendAdmin: _health.backendAdmin,
-        reason: 'recommendation_failed',
-        warning: error.toString(),
-      );
-    }
-  }
-
-  void _applyRecommendedSecondaryIp() {
-    final recommendation = _secondaryIpRecommendation;
-    if (recommendation == null || !recommendation.available) return;
-    final recommendedIp = recommendation.recommendedIp;
-    if (recommendedIp == null || recommendedIp.isEmpty) return;
-    _secondaryIpController.text = recommendedIp;
-    final interfaceIndex = recommendation.interfaceIndex;
-    if (interfaceIndex != null) {
-      _secondaryIpInterfaceController.text = interfaceIndex.toString();
-    }
-    final prefixLength = recommendation.prefixLength;
-    if (prefixLength != null) {
-      _secondaryIpPrefixController.text = prefixLength.toString();
-    }
-  }
-
-  Future<void> _refreshSecondaryIpStatusSnapshot() async {
-    if (!_backendOnline) return;
-    try {
-      _secondaryIpStatus = await widget.client.getSecondaryIpStatus();
-    } catch (_) {
-      _secondaryIpStatus = null;
-    }
-  }
-
-  Future<void> _releaseSecondaryIp() async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _pendingActionText = Localization().get('secondaryIpReleasing');
-    });
-    try {
-      await widget.client.releaseSecondaryIp();
-      await _refreshSecondaryIpStatusSnapshot();
-      await _refreshSecondaryIpRecommendationSnapshot();
-    } on BackendError catch (error) {
-      setState(() {
-        _error = error;
-      });
-    } catch (error) {
-      setState(() {
-        _error = BackendError(
-          code: 'RELEASE_FAILED',
-          message: error.toString(),
-        );
-      });
-    } finally {
-      setState(() {
-        _busy = false;
-        _pendingActionText = null;
-      });
-    }
-  }
-
   Future<void> _pollSessionSnapshot() async {
     if (_busy || _pollingSession) return;
     final session = _session;
@@ -991,7 +891,8 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     } on BackendError catch (error) {
       if (!mounted) return;
       setState(() {
-        if (error.code == 'SESSION_NOT_FOUND' || error.code == 'ROOM_NOT_FOUND') {
+        if (error.code == 'SESSION_NOT_FOUND' ||
+            error.code == 'ROOM_NOT_FOUND') {
           _session = null;
           _events = const [];
           _trafficRate = AdapterTrafficRate.zero;
@@ -1158,7 +1059,18 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
       secondaryIpBindAddress: session.secondaryIpBindAddress,
       secondaryIpInterfaceIndex: session.secondaryIpInterfaceIndex,
       secondaryIpInterfaceAlias: session.secondaryIpInterfaceAlias,
+      secondaryIpCapabilityStatus: session.secondaryIpCapabilityStatus,
+      secondaryIpCapabilityAddress: session.secondaryIpCapabilityAddress,
+      secondaryIpCapabilityInterfaceIndex:
+          session.secondaryIpCapabilityInterfaceIndex,
+      secondaryIpCapabilityInterfaceAlias:
+          session.secondaryIpCapabilityInterfaceAlias,
+      secondaryIpCapabilityReason: session.secondaryIpCapabilityReason,
+      secondaryIpAdvertiseStatus: session.secondaryIpAdvertiseStatus,
+      secondaryIpAdvertiseReason: session.secondaryIpAdvertiseReason,
+      secondaryIpGameAddressUsed: session.secondaryIpGameAddressUsed,
       adapterBindMode: session.adapterBindMode,
+      advertisedAddress: session.advertisedAddress,
     );
   }
 
@@ -1242,34 +1154,8 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     return parsed;
   }
 
-  int? _parseSecondaryIpPrefix() {
-    final text = _secondaryIpPrefixController.text.trim();
-    if (text.isEmpty) return null;
-    final parsed = int.tryParse(text);
-    if (parsed == null || parsed < 1 || parsed > 32) {
-      throw const BackendError(
-        code: 'INVALID_INPUT',
-        message: 'invalid_secondary_ip_prefix',
-      );
-    }
-    return parsed;
-  }
-
-  SecondaryIpRequestConfig? _secondaryIpRequestOrNull() {
-    if (!_secondaryIpEnabledForNextSession) return null;
-    final ip = _secondaryIpController.text.trim();
-    if (ip.isEmpty) return null;
-    final interfaceHint = _secondaryIpInterfaceController.text.trim();
-    return SecondaryIpRequestConfig(
-      ipAddress: ip,
-      interfaceHint: interfaceHint.isEmpty ? null : interfaceHint,
-      prefixLength: _parseSecondaryIpPrefix(),
-    );
-  }
-
   AdapterConfig? _adapterConfigOrNull({required bool includeTargetPort}) {
     final targetHost = _normalizedAdapterTargetHost();
-    final secondaryIpRequest = _secondaryIpRequestOrNull();
     int? targetPort;
     if (includeTargetPort) {
       final portText = _adapterTargetPortController.text.trim();
@@ -1283,39 +1169,30 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
       _AdapterMode.bundle => AdapterConfig.bundle(
         targetHost: targetHost,
         targetPort: targetPort!,
-        secondaryIpRequest: secondaryIpRequest,
       ),
       _AdapterMode.udpOnly => AdapterConfig.udpExperimental(
         targetHost: targetHost,
         targetPort: targetPort,
-        secondaryIpRequest: secondaryIpRequest,
       ),
       _AdapterMode.tcpOnly => AdapterConfig.tcpForward(
         targetHost: targetHost,
         targetPort: targetPort,
-        secondaryIpRequest: secondaryIpRequest,
       ),
     };
   }
 
   AdapterConfig _joinAdapterConfig() {
     final targetHost = _normalizedAdapterTargetHost();
-    final secondaryIpRequest = _secondaryIpRequestOrNull();
     _adapterTargetHostController.text = targetHost;
     return switch (_adapterMode) {
       _AdapterMode.bundle => AdapterConfig.bundle(
         targetHost: targetHost,
         targetPort: 0,
-        secondaryIpRequest: secondaryIpRequest,
       ),
       _AdapterMode.udpOnly => AdapterConfig.udpExperimental(
         targetHost: targetHost,
-        secondaryIpRequest: secondaryIpRequest,
       ),
-      _AdapterMode.tcpOnly => AdapterConfig.tcpForward(
-        targetHost: targetHost,
-        secondaryIpRequest: secondaryIpRequest,
-      ),
+      _AdapterMode.tcpOnly => AdapterConfig.tcpForward(targetHost: targetHost),
     };
   }
 
@@ -1564,8 +1441,7 @@ class _ActiveSessionCard extends StatelessWidget {
     required this.onStop,
     required this.onReset,
     required this.onCopyRoomId,
-    required this.onCopyAdapterBind,
-    required this.onCopyAdapterTarget,
+    required this.onCopyGameAddress,
     required this.onCopyRelayRoot,
     required this.trafficRate,
   });
@@ -1576,8 +1452,7 @@ class _ActiveSessionCard extends StatelessWidget {
   final VoidCallback onStop;
   final VoidCallback onReset;
   final VoidCallback onCopyRoomId;
-  final VoidCallback onCopyAdapterBind;
-  final VoidCallback onCopyAdapterTarget;
+  final VoidCallback onCopyGameAddress;
   final VoidCallback onCopyRelayRoot;
   final AdapterTrafficRate trafficRate;
 
@@ -1586,9 +1461,7 @@ class _ActiveSessionCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final loc = Localization();
     final adapterStatus = session.adapterStatus;
-    final adapterBind = _adapterBindAddress(adapterStatus);
-    final adapterTarget = _adapterTargetAddress(adapterStatus);
-    final localGameConn = _localGameConnectionAddress(adapterStatus);
+    final gameAddress = session.displayedGameAddress;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1641,96 +1514,42 @@ class _ActiveSessionCard extends StatelessWidget {
               ],
             ),
           ),
-          if (localGameConn != null) ...[
+          if (gameAddress != null) ...[
             const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('local_game_connection'),
-              value: localGameConn,
-              icon: Icons.videogame_asset_outlined,
-              onCopy: onCopyAdapterBind,
+            _LocalGameConnectionSummary(
+              session: session,
+              gameAddress: gameAddress,
+              onCopy: onCopyGameAddress,
             ),
-            const SizedBox(height: 8),
-            _HelperText(text: loc.get('local_game_connection_helper')),
-            if (adapterStatus?.adapterType == 'bundle') ...[
-              const SizedBox(height: 4),
-              const _BundleGameplaySummary(),
-            ],
-          ],
-          if (adapterStatus?.adapterType == 'bundle') ...[
             const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('lan_discovery_helper'),
-              value: adapterStatus?.discoveryHelperConnectionAddress ?? loc.get('disabled_unavailable'),
-              icon: Icons.radar_outlined,
-              onCopy: adapterStatus?.discoveryHelperConnectionAddress != null
-                  ? () => Clipboard.setData(ClipboardData(text: adapterStatus!.discoveryHelperConnectionAddress!))
-                  : null,
-            ),
-            const SizedBox(height: 8),
-            _HelperText(text: loc.get('lan_discovery_helper_helper')),
+            _SessionConnectionSummary(session: session),
           ],
           if (_hasParticipantSummary(session)) ...[
             const SizedBox(height: 10),
             _SessionParticipantsSummary(session: session),
           ],
-          if (adapterBind != null && adapterBind != localGameConn) ...[
-            const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('label_adapter_bind'),
-              value: adapterBind,
-              icon: Icons.videogame_asset_outlined,
-              onCopy: onCopyAdapterBind,
-            ),
-            const SizedBox(height: 8),
-            _HelperText(
-              text: loc
-                  .get('adapter_bind_helper')
-                  .replaceAll(
-                    '{adapter_port}',
-                    adapterStatus!.bindPort.toString(),
-                  ),
-            ),
-          ],
-          if (adapterTarget != null) ...[
-            const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('label_adapter_target'),
-              value: adapterTarget,
-              icon: Icons.dns_outlined,
-              onCopy: onCopyAdapterTarget,
-            ),
-            const SizedBox(height: 8),
-            _HelperText(text: loc.get('adapter_target_helper')),
-          ],
           if (session.error != null) ...[
             const SizedBox(height: 10),
             _SessionErrorNotice(error: session.error!),
           ],
-          const SizedBox(height: 10),
-          _SessionDetailsExpansion(session: session, health: health),
-          if (_hasSecondaryIpInfo(session)) ...[
-            const SizedBox(height: 10),
-            _SecondaryIpDetails(session: session),
-          ],
-          if (adapterStatus != null) ...[
-            const SizedBox(height: 10),
-            _AdapterStatusDetails(
-              session: session,
-              adapterStatus: adapterStatus,
+          if (adapterStatus?.counters != null) ...[
+            const SizedBox(height: 12),
+            _TrafficDetails(
+              counters: adapterStatus!.counters!,
               trafficRate: trafficRate,
-              onCopyRelayRoot: onCopyRelayRoot,
+              adapterStatus: adapterStatus,
             ),
           ],
           const SizedBox(height: 10),
+          _AdvancedDiagnosticsExpansion(
+            session: session,
+            health: health,
+            adapterStatus: adapterStatus,
+            onCopyRelayRoot: onCopyRelayRoot,
+          ),
+          const SizedBox(height: 10),
           Text(
             loc.get('relay_inactivity_note'),
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            loc.get('relay_credential_hidden_note'),
             style: Theme.of(
               context,
             ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
@@ -1758,47 +1577,94 @@ class _ActiveSessionCard extends StatelessWidget {
   }
 }
 
-class _BundleGameplaySummary extends StatelessWidget {
-  const _BundleGameplaySummary();
+class _LocalGameConnectionSummary extends StatelessWidget {
+  const _LocalGameConnectionSummary({
+    required this.session,
+    required this.gameAddress,
+    required this.onCopy,
+  });
+
+  final SessionInfo session;
+  final String gameAddress;
+  final VoidCallback onCopy;
 
   @override
   Widget build(BuildContext context) {
     final loc = Localization();
+    final note = _localGameAddressNote(session);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _HighlightDatum(
+          label: loc.get('local_game_connection'),
+          value: gameAddress,
+          icon: Icons.videogame_asset_outlined,
+          onCopy: onCopy,
+        ),
+        const SizedBox(height: 8),
+        _HelperText(text: loc.get('local_game_connection_helper')),
+        if (note != null) ...[
+          const SizedBox(height: 4),
+          _HelperText(text: note),
+        ],
+      ],
+    );
+  }
+}
+
+class _SessionConnectionSummary extends StatelessWidget {
+  const _SessionConnectionSummary({required this.session});
+
+  final SessionInfo session;
+
+  @override
+  Widget build(BuildContext context) {
+    final loc = Localization();
+    final mode = session.role == 'join'
+        ? loc.get('joinConnectionMode')
+        : loc.get('hostConnectionMode');
+    final status = _relayStatusLabel(session.status);
     final scheme = Theme.of(context).colorScheme;
-    final style = TextStyle(fontSize: 12, color: scheme.onSurfaceVariant);
-    return Padding(
-      padding: const EdgeInsets.only(left: 12),
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(8),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _BundleSummaryLine(label: loc.get('tcp_relay_label'), style: style),
-          const SizedBox(height: 2),
-          _BundleSummaryLine(label: loc.get('udp_gameplay_label'), style: style),
+          Text(
+            loc.get('connectionModeStatusLabel'),
+            style: Theme.of(context).textTheme.labelSmall,
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '$mode · $status',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
         ],
       ),
     );
   }
 }
 
-class _BundleSummaryLine extends StatelessWidget {
-  const _BundleSummaryLine({required this.label, required this.style});
-
-  final String label;
-  final TextStyle style;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(
-          Icons.arrow_right,
-          size: 16,
-          color: Theme.of(context).colorScheme.primary,
-        ),
-        Text(label, style: style),
-      ],
-    );
+String? _localGameAddressNote(SessionInfo session) {
+  final loc = Localization();
+  if (session.secondaryIpAdvertiseStatus == 'advertised' &&
+      session.advertisedAddress?.source == 'secondary_ip') {
+    return session.role == 'join'
+        ? loc.get('secondaryIpJoinPublishedNote')
+        : loc.get('secondaryIpHostPublishedNote');
   }
+  if (session.secondaryIpCapabilityStatus == 'verified' ||
+      session.secondaryIpCapabilityStatus == 'advertised') {
+    return session.role == 'create'
+        ? loc.get('secondaryIpVerifiedHostUnusedNote')
+        : loc.get('secondaryIpVerifiedUnusedNote');
+  }
+  return loc.get('localhostFallbackNote');
 }
 
 class _SessionErrorNotice extends StatelessWidget {
@@ -1829,8 +1695,7 @@ class _SessionSummary extends StatelessWidget {
     required this.health,
     required this.onReset,
     required this.onCopyRoomId,
-    required this.onCopyAdapterBind,
-    required this.onCopyAdapterTarget,
+    required this.onCopyGameAddress,
     required this.onCopyRelayRoot,
     required this.trafficRate,
   });
@@ -1839,8 +1704,7 @@ class _SessionSummary extends StatelessWidget {
   final HealthStatus health;
   final VoidCallback onReset;
   final VoidCallback onCopyRoomId;
-  final VoidCallback onCopyAdapterBind;
-  final VoidCallback onCopyAdapterTarget;
+  final VoidCallback onCopyGameAddress;
   final VoidCallback onCopyRelayRoot;
   final AdapterTrafficRate trafficRate;
 
@@ -1849,9 +1713,7 @@ class _SessionSummary extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final loc = Localization();
     final adapterStatus = session.adapterStatus;
-    final adapterBind = _adapterBindAddress(adapterStatus);
-    final adapterTarget = _adapterTargetAddress(adapterStatus);
-    final localGameConn = _localGameConnectionAddress(adapterStatus);
+    final gameAddress = session.displayedGameAddress;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1878,86 +1740,39 @@ class _SessionSummary extends StatelessWidget {
             icon: Icons.meeting_room_outlined,
             onCopy: session.roomId == null ? null : onCopyRoomId,
           ),
-          if (localGameConn != null) ...[
+          if (gameAddress != null) ...[
             const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('local_game_connection'),
-              value: localGameConn,
-              icon: Icons.videogame_asset_outlined,
-              onCopy: onCopyAdapterBind,
+            _LocalGameConnectionSummary(
+              session: session,
+              gameAddress: gameAddress,
+              onCopy: onCopyGameAddress,
             ),
-            const SizedBox(height: 8),
-            _HelperText(text: loc.get('local_game_connection_helper')),
-            if (adapterStatus?.adapterType == 'bundle') ...[
-              const SizedBox(height: 4),
-              const _BundleGameplaySummary(),
-            ],
-          ],
-          if (adapterStatus?.adapterType == 'bundle') ...[
             const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('lan_discovery_helper'),
-              value: adapterStatus?.discoveryHelperConnectionAddress ?? loc.get('disabled_unavailable'),
-              icon: Icons.radar_outlined,
-              onCopy: adapterStatus?.discoveryHelperConnectionAddress != null
-                  ? () => Clipboard.setData(ClipboardData(text: adapterStatus!.discoveryHelperConnectionAddress!))
-                  : null,
-            ),
-            const SizedBox(height: 8),
-            _HelperText(text: loc.get('lan_discovery_helper_helper')),
+            _SessionConnectionSummary(session: session),
           ],
           if (_hasParticipantSummary(session)) ...[
             const SizedBox(height: 10),
             _SessionParticipantsSummary(session: session),
           ],
-          if (adapterBind != null && adapterBind != localGameConn) ...[
-            const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('label_adapter_bind'),
-              value: adapterBind,
-              icon: Icons.videogame_asset_outlined,
-              onCopy: onCopyAdapterBind,
-            ),
-            const SizedBox(height: 8),
-            _HelperText(
-              text: loc
-                  .get('adapter_bind_helper')
-                  .replaceAll(
-                    '{adapter_port}',
-                    adapterStatus!.bindPort.toString(),
-                  ),
-            ),
-          ],
-          if (adapterTarget != null) ...[
-            const SizedBox(height: 10),
-            _HighlightDatum(
-              label: loc.get('label_adapter_target'),
-              value: adapterTarget,
-              icon: Icons.dns_outlined,
-              onCopy: onCopyAdapterTarget,
-            ),
-            const SizedBox(height: 8),
-            _HelperText(text: loc.get('adapter_target_helper')),
-          ],
           if (session.error != null) ...[
             const SizedBox(height: 10),
             _SessionErrorNotice(error: session.error!),
           ],
-          const SizedBox(height: 10),
-          _SessionDetailsExpansion(session: session, health: health),
-          if (_hasSecondaryIpInfo(session)) ...[
-            const SizedBox(height: 10),
-            _SecondaryIpDetails(session: session),
-          ],
-          if (adapterStatus != null) ...[
-            const SizedBox(height: 10),
-            _AdapterStatusDetails(
-              session: session,
-              adapterStatus: adapterStatus,
+          if (adapterStatus?.counters != null) ...[
+            const SizedBox(height: 12),
+            _TrafficDetails(
+              counters: adapterStatus!.counters!,
               trafficRate: trafficRate,
-              onCopyRelayRoot: onCopyRelayRoot,
+              adapterStatus: adapterStatus,
             ),
           ],
+          const SizedBox(height: 10),
+          _AdvancedDiagnosticsExpansion(
+            session: session,
+            health: health,
+            adapterStatus: adapterStatus,
+            onCopyRelayRoot: onCopyRelayRoot,
+          ),
           const SizedBox(height: 10),
           Wrap(
             spacing: 10,
@@ -2021,11 +1836,18 @@ class _SessionParticipantsSummary extends StatelessWidget {
   }
 }
 
-class _SessionDetailsExpansion extends StatelessWidget {
-  const _SessionDetailsExpansion({required this.session, required this.health});
+class _AdvancedDiagnosticsExpansion extends StatelessWidget {
+  const _AdvancedDiagnosticsExpansion({
+    required this.session,
+    required this.health,
+    required this.adapterStatus,
+    required this.onCopyRelayRoot,
+  });
 
   final SessionInfo session;
   final HealthStatus health;
+  final AdapterStatus? adapterStatus;
+  final VoidCallback onCopyRelayRoot;
 
   @override
   Widget build(BuildContext context) {
@@ -2038,7 +1860,7 @@ class _SessionDetailsExpansion extends StatelessWidget {
         initiallyExpanded: false,
         tilePadding: EdgeInsets.zero,
         childrenPadding: const EdgeInsets.only(top: 8, bottom: 8),
-        title: Text(loc.get('session_details_title')),
+        title: Text(loc.get('advanced_diagnostics_title')),
         children: [
           Wrap(
             spacing: 10,
@@ -2053,10 +1875,6 @@ class _SessionDetailsExpansion extends StatelessWidget {
               _Datum(
                 label: loc.get('label_backend_health'),
                 value: _backendHealthLabel(health),
-              ),
-              _Datum(
-                label: loc.get('label_session_id'),
-                value: session.sessionId,
               ),
               if (session.error != null)
                 _Datum(
@@ -2077,11 +1895,6 @@ class _SessionDetailsExpansion extends StatelessWidget {
                 _Datum(
                   label: loc.get('participantCountLabel'),
                   value: session.participantCount.toString(),
-                ),
-              if (session.hostPlayerId != null)
-                _Datum(
-                  label: loc.get('hostPlayerIdLabel'),
-                  value: session.hostPlayerId!,
                 ),
               _Datum(
                 label: loc.get('roomReadyLabel'),
@@ -2108,6 +1921,22 @@ class _SessionDetailsExpansion extends StatelessWidget {
                 _Datum(label: loc.get('relayTargetLabel'), value: relayTarget),
             ],
           ),
+          if (_hasSecondaryIpInfo(session)) ...[
+            const SizedBox(height: 10),
+            _SecondaryIpDetails(session: session),
+          ],
+          if (adapterStatus != null) ...[
+            const SizedBox(height: 10),
+            _AdapterStatusDetails(
+              session: session,
+              adapterStatus: adapterStatus!,
+              trafficRate: AdapterTrafficRate.zero,
+              onCopyRelayRoot: onCopyRelayRoot,
+              showTraffic: false,
+            ),
+          ],
+          const SizedBox(height: 8),
+          _HelperText(text: loc.get('relay_credential_hidden_note')),
         ],
       ),
     );
@@ -2132,7 +1961,9 @@ class _ParticipantRow extends StatelessWidget {
     final isHost = participant.isHost || participant.playerId == hostPlayerId;
     final isCurrent =
         currentPlayerId != null && participant.playerId == currentPlayerId;
-    final title = participant.playerName.isNotEmpty ? participant.playerName : '-';
+    final title = participant.playerName.isNotEmpty
+        ? participant.playerName
+        : '-';
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 8),
@@ -2172,6 +2003,10 @@ class _SecondaryIpDetails extends StatelessWidget {
   Widget build(BuildContext context) {
     final loc = Localization();
     final interfaceValue = _secondaryIpInterfaceValue(session);
+    final capabilityAddress =
+        session.secondaryIpCapabilityAddress ??
+        session.secondaryIpBindAddress ??
+        '-';
     final gameTarget =
         _adapterTargetAddress(session.adapterStatus) ??
         (session.gameServerPort == null
@@ -2190,20 +2025,35 @@ class _SecondaryIpDetails extends StatelessWidget {
           value: _secondaryIpBindStatusLabel(session),
         ),
         _Datum(
+          label: loc.get('secondaryIpAddressLabel'),
+          value: capabilityAddress,
+        ),
+        _Datum(
           label: loc.get('secondaryIpTargetInterfaceLabel'),
           value: interfaceValue,
         ),
-        _Datum(
-          label: loc.get('secondaryIpBindAddressLabel'),
-          value: session.secondaryIpBindAddress ?? '-',
-        ),
+        if (session.secondaryIpBindAddress != null)
+          _Datum(
+            label: loc.get('secondaryIpBindAddressLabel'),
+            value: session.secondaryIpBindAddress!,
+          ),
         _Datum(
           label: loc.get('adapterBindModeLabel'),
           value: session.adapterBindMode,
         ),
         _Datum(label: loc.get('gameTargetAddressLabel'), value: gameTarget),
+        _Datum(
+          label: loc.get('secondaryIpGameAddressModeLabel'),
+          value: _secondaryIpAdvertiseStatusLabel(session),
+        ),
+        if (session.secondaryIpAdvertiseReason?.isNotEmpty ?? false)
+          _Datum(
+            label: loc.get('secondaryIpGameAddressReasonLabel'),
+            value: session.secondaryIpAdvertiseReason!,
+          ),
         if (session.secondaryIpWarning != null &&
-            session.secondaryIpWarning!.isNotEmpty)
+            session.secondaryIpWarning!.isNotEmpty &&
+            session.secondaryIpWarning != session.secondaryIpAdvertiseReason)
           _Datum(
             label: loc.get('secondaryIpWarningLabel'),
             value: session.secondaryIpWarning!,
@@ -2213,182 +2063,20 @@ class _SecondaryIpDetails extends StatelessWidget {
   }
 }
 
-class _SecondaryIpSetupCard extends StatelessWidget {
-  const _SecondaryIpSetupCard({
-    required this.health,
-    required this.recommendation,
-    required this.session,
-    required this.backendApiAddress,
-    required this.armedForNextSession,
-    required this.controlsEnabled,
-    required this.onAutoSelect,
-    required this.onEnable,
-    this.onRelease,
-    this.secondaryIpStatus,
-  });
-
-  final HealthStatus health;
-  final SecondaryIpRecommendation? recommendation;
-  final SessionInfo? session;
-  final String backendApiAddress;
-  final bool armedForNextSession;
-  final bool controlsEnabled;
-  final VoidCallback? onAutoSelect;
-  final VoidCallback? onEnable;
-  final VoidCallback? onRelease;
-  final Map<String, dynamic>? secondaryIpStatus;
-
-  @override
-  Widget build(BuildContext context) {
-    final loc = Localization();
-    final scheme = Theme.of(context).colorScheme;
-    final rec = recommendation;
-    final activeSession = session;
-    final sipStatus = secondaryIpStatus;
-    final interfaceValue = _recommendationInterfaceValue(rec);
-    final recommendedIp = rec?.recommendedIp ?? '-';
-    final adapterBind =
-        activeSession?.secondaryIpBindAddress ??
-        _adapterBindAddress(activeSession?.adapterStatus) ??
-        '-';
-    final allocated = sipStatus?['allocated'] == true;
-    final allocatedIp = sipStatus?['allocated_ip'] as String?;
-    final bindMode = sipStatus?['bind_mode'] as String? ?? '-';
-    final source = sipStatus?['source'] as String? ?? '-';
-    final lastError = sipStatus?['last_error'] as String?;
-
-    final statusLabel = allocated
-        ? loc.get('secondaryIpAllocatedStatus')
-        : (activeSession == null
-              ? (armedForNextSession
-                    ? loc.get('secondaryIpReadyToRequest')
-                    : loc.get('secondaryIpNotRequested'))
-              : _secondaryIpBindStatusLabel(activeSession));
-    final warning =
-        lastError ?? activeSession?.secondaryIpWarning ?? rec?.warning;
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.add_link, color: scheme.primary),
-              const SizedBox(width: 8),
-              Text(
-                loc.get('secondaryIpCardTitle'),
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          _HelperText(text: loc.get('secondaryIpSafetyNote')),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              _Datum(
-                label: loc.get('backendAdminLabel'),
-                value: _yesNo(rec?.backendAdmin ?? health.backendAdmin),
-              ),
-              _Datum(
-                label: loc.get('secondaryIpDefaultInterfaceLabel'),
-                value: interfaceValue,
-              ),
-              _Datum(
-                label: loc.get('recommendedAddressLabel'),
-                value: recommendedIp,
-              ),
-              _Datum(
-                label: loc.get('secondaryIpBindStatusLabel'),
-                value: statusLabel,
-              ),
-              if (allocated && allocatedIp != null) ...[
-                _Datum(
-                  label: loc.get('secondaryIpAllocatedAddressLabel'),
-                  value: allocatedIp,
-                ),
-                _Datum(label: loc.get('adapterBindModeLabel'), value: bindMode),
-                _Datum(label: loc.get('secondaryIpSourceLabel'), value: source),
-              ],
-              _Datum(
-                label: loc.get('backendApiAddressLabel'),
-                value: backendApiAddress,
-              ),
-              _Datum(label: loc.get('label_adapter_bind'), value: adapterBind),
-              if (activeSession?.secondaryIpBindAddress != null)
-                _Datum(
-                  label: loc.get('adapterBindModeLabel'),
-                  value: activeSession!.adapterBindMode,
-                ),
-              if (warning != null && warning.isNotEmpty)
-                _Datum(
-                  label: loc.get('secondaryIpWarningLabel'),
-                  value: warning,
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              if (allocated)
-                OutlinedButton.icon(
-                  onPressed: controlsEnabled ? onRelease : null,
-                  icon: const Icon(Icons.link_off),
-                  label: Text(loc.get('releaseSecondaryIpButton')),
-                )
-              else ...[
-                OutlinedButton.icon(
-                  onPressed: controlsEnabled ? onAutoSelect : null,
-                  icon: const Icon(Icons.route_outlined),
-                  label: Text(loc.get('autoSelectInterfaceButton')),
-                ),
-                FilledButton.icon(
-                  onPressed: controlsEnabled ? onEnable : null,
-                  icon: const Icon(Icons.add_circle_outline),
-                  label: Text(loc.get('enableSecondaryIpButton')),
-                ),
-              ],
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-String _recommendationInterfaceValue(
-  SecondaryIpRecommendation? recommendation,
-) {
-  if (recommendation == null || !recommendation.available) return '-';
-  final alias = recommendation.interfaceAlias;
-  final index = recommendation.interfaceIndex;
-  final ip = recommendation.interfaceIp;
-  final prefix = recommendation.prefixLength;
-  final String name;
-  if ((alias == null || alias.isEmpty) && index == null) {
-    name = '-';
-  } else if (alias == null || alias.isEmpty) {
-    name = 'ifIndex $index';
-  } else if (index == null) {
-    name = alias;
-  } else {
-    name = '$alias (ifIndex $index)';
-  }
-  if (ip == null || prefix == null) return name;
-  return '$name $ip/$prefix';
-}
-
 String _secondaryIpBindStatusLabel(SessionInfo session) {
   final loc = Localization();
+  switch (session.secondaryIpCapabilityStatus) {
+    case 'advertised':
+      return loc.get('secondaryIpAssigned');
+    case 'verified':
+      return loc.get('secondaryIpVerified');
+    case 'failed':
+      return loc.get('secondaryIpFailed');
+    case 'not_applicable':
+      return loc.get('secondaryIpDisabled');
+    case 'unavailable':
+      return loc.get('secondaryIpUnmanaged');
+  }
   if (session.secondaryIpEnabled) {
     return loc.get('secondaryIpAssigned');
   }
@@ -2399,9 +2087,29 @@ String _secondaryIpBindStatusLabel(SessionInfo session) {
   return loc.get('secondaryIpDisabled');
 }
 
+String _secondaryIpAdvertiseStatusLabel(SessionInfo session) {
+  final loc = Localization();
+  switch (session.secondaryIpAdvertiseStatus) {
+    case 'advertised':
+      return loc.get('secondaryIpGameAddressAdvertised');
+    case 'not_supported_for_create':
+      return loc.get('secondaryIpGameAddressCreateFallback');
+    case 'failed':
+      return loc.get('secondaryIpGameAddressFailed');
+    case 'not_applicable':
+      return loc.get('secondaryIpGameAddressNotApplicable');
+    default:
+      return loc.get('secondaryIpGameAddressLocalhostFallback');
+  }
+}
+
 String _secondaryIpInterfaceValue(SessionInfo session) {
-  final alias = session.secondaryIpInterfaceAlias;
-  final index = session.secondaryIpInterfaceIndex;
+  final alias =
+      session.secondaryIpCapabilityInterfaceAlias ??
+      session.secondaryIpInterfaceAlias;
+  final index =
+      session.secondaryIpCapabilityInterfaceIndex ??
+      session.secondaryIpInterfaceIndex;
   if ((alias == null || alias.isEmpty) && index == null) {
     return '-';
   }
@@ -2420,12 +2128,14 @@ class _AdapterStatusDetails extends StatelessWidget {
     required this.adapterStatus,
     required this.trafficRate,
     required this.onCopyRelayRoot,
+    this.showTraffic = true,
   });
 
   final SessionInfo session;
   final AdapterStatus adapterStatus;
   final AdapterTrafficRate trafficRate;
   final VoidCallback onCopyRelayRoot;
+  final bool showTraffic;
 
   @override
   Widget build(BuildContext context) {
@@ -2466,7 +2176,7 @@ class _AdapterStatusDetails extends StatelessWidget {
             ),
           ],
         ),
-        if (counters != null) ...[
+        if (showTraffic && counters != null) ...[
           const SizedBox(height: 12),
           _TrafficDetails(
             counters: counters,
@@ -2502,73 +2212,182 @@ class _AdapterStatusDetails extends StatelessWidget {
               }
             }
           }
-          if (rules.isEmpty) return const SizedBox.shrink();
-
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const SizedBox(height: 12),
               ExpansionTile(
-                title: Text(loc.get('advanced_diagnostics_title')),
-                children: rules.map((rule) {
-                  final id = rule['id'] as String? ?? '-';
-                  final kind = rule['kind'] as String? ?? '-';
-                  final running = rule['running'] as bool? ?? false;
-                  final bindHost = rule['local_bind_host'] as String? ?? rule['bind_host'] ?? '-';
-                  final bindPort = rule['local_bind_port'] as int? ?? rule['bind_port'] as int? ?? 0;
-                  final targetHost = rule['remote_target_host'] as String? ?? rule['target_host'] ?? '-';
-                  final targetPort = rule['remote_target_port'] as int? ?? rule['target_port'] as int? ?? 0;
-                  final stats = rule['stats'] as Map?;
-                  final packetsFromGame = stats != null ? stats['packets_from_game'] : null;
-                  final packetsFromTransport = stats != null ? stats['packets_from_transport'] : null;
-
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                title: Text(loc.get('adapterDiagnosticsTitle')),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 4,
+                      horizontal: 8,
+                    ),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
                       children: [
-                        Row(
-                          children: [
-                            Icon(
-                              running ? Icons.check_circle_outline : Icons.error_outline,
-                              color: running ? Colors.green : Colors.red,
-                              size: 16,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '$id ($kind)',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                            ),
-                          ],
+                        _Datum(
+                          label: loc.get('label_session_id'),
+                          value: session.sessionId,
                         ),
-                        const SizedBox(height: 4),
-                        Padding(
-                          padding: const EdgeInsets.only(left: 24),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Bind: $bindHost:$bindPort',
-                                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                              ),
-                              if (targetPort > 0)
-                                Text(
-                                  'Target: $targetHost:$targetPort',
-                                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                                ),
-                              if (packetsFromGame != null || packetsFromTransport != null)
-                                Text(
-                                  'Packets: ${packetsFromGame ?? 0} sent, ${packetsFromTransport ?? 0} received',
-                                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                                ),
-                            ],
+                        if (session.advertisedAddress != null) ...[
+                          _Datum(
+                            label: 'Address source',
+                            value: session.advertisedAddress!.source,
                           ),
-                        ),
-                        const Divider(),
+                          _Datum(
+                            label: 'Bind verified',
+                            value: _yesNo(
+                              session.advertisedAddress!.bindVerified,
+                            ),
+                          ),
+                          _Datum(
+                            label: 'Confidence',
+                            value: session.advertisedAddress!.confidence,
+                          ),
+                          if (session.advertisedAddress!.reason != null)
+                            _Datum(
+                              label: 'Reason',
+                              value: session.advertisedAddress!.reason!,
+                            ),
+                        ],
+                        if (adapterStatus.startedRuleIds.isNotEmpty)
+                          _Datum(
+                            label: 'started_rule_ids',
+                            value: adapterStatus.startedRuleIds.join(', '),
+                          ),
+                        if (adapterStatus.diagnosticsLastError != null)
+                          _Datum(
+                            label: 'last_error',
+                            value: adapterStatus.diagnosticsLastError!,
+                          ),
                       ],
                     ),
-                  );
-                }).toList(),
+                  ),
+                  ...rules.map((rule) {
+                    final id = rule['id'] as String? ?? '-';
+                    final kind = rule['kind'] as String? ?? '-';
+                    final running = rule['running'] as bool? ?? false;
+                    final bindHost =
+                        rule['local_bind_host'] as String? ??
+                        rule['bind_host'] ??
+                        '-';
+                    final bindPort =
+                        rule['local_bind_port'] as int? ??
+                        rule['bind_port'] as int? ??
+                        0;
+                    final targetHost =
+                        rule['remote_target_host'] as String? ??
+                        rule['target_host'] ??
+                        '-';
+                    final targetPort =
+                        rule['remote_target_port'] as int? ??
+                        rule['target_port'] as int? ??
+                        0;
+                    final stats = rule['stats'] as Map?;
+                    final packetsFromGame = stats != null
+                        ? stats['packets_from_game']
+                        : null;
+                    final packetsToTransport = stats != null
+                        ? stats['packets_to_transport']
+                        : null;
+                    final packetsFromTransport = stats != null
+                        ? stats['packets_from_transport']
+                        : null;
+                    final packetsToGame = stats != null
+                        ? stats['packets_to_game']
+                        : null;
+                    final bindResult = rule['bind_result'] as Map?;
+                    final bindStatus =
+                        bindResult?['status'] ??
+                        (running ? 'bound' : 'not_running');
+                    final lastError =
+                        rule['last_error'] ?? stats?['last_error'];
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 4,
+                        horizontal: 8,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                running
+                                    ? Icons.check_circle_outline
+                                    : Icons.error_outline,
+                                color: running ? Colors.green : Colors.red,
+                                size: 16,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '$id ($kind)',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 24),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Bind: $bindHost:$bindPort ($bindStatus)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                if (targetPort > 0)
+                                  Text(
+                                    'Target: $targetHost:$targetPort',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                if (packetsFromGame != null ||
+                                    packetsFromTransport != null)
+                                  Text(
+                                    'Counters: ${packetsFromGame ?? 0}/${packetsToTransport ?? 0}/${packetsFromTransport ?? 0}/${packetsToGame ?? 0}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                if (lastError is String && lastError.isNotEmpty)
+                                  Text(
+                                    'Last error: $lastError',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const Divider(),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
               ),
             ],
           );
@@ -2687,21 +2506,33 @@ class _BundleTrafficDetails extends StatelessWidget {
     final loc = Localization();
     final tcpRelayCounters = adapterStatus.getRuleCounters('tcp_relay');
     final udpRawCounters = adapterStatus.getRuleCounters('udp_raw_bridge');
-    final broadcastCounters = adapterStatus.getRuleCounters('udp_broadcast_forward');
+    final broadcastCounters = adapterStatus.getRuleCounters(
+      'udp_broadcast_forward',
+    );
 
     final tcpRunning = adapterStatus.isRuleRunning('tcp_relay');
     final udpRunning = adapterStatus.isRuleRunning('udp_raw_bridge');
-    final broadcastRunning = adapterStatus.isRuleRunning('udp_broadcast_forward');
+    final broadcastRunning = adapterStatus.isRuleRunning(
+      'udp_broadcast_forward',
+    );
 
     // Use rule-level counters if available, fallback to top-level
-    final hasTcpTraffic = tcpRelayCounters != null &&
-        (tcpRelayCounters.packetsFromGame > 0 || tcpRelayCounters.packetsFromTransport > 0);
-    final hasUdpTraffic = udpRawCounters != null &&
-        (udpRawCounters.packetsFromGame > 0 || udpRawCounters.packetsFromTransport > 0);
-    final hasBroadcastTraffic = broadcastCounters != null &&
-        (broadcastCounters.packetsFromGame > 0 || broadcastCounters.packetsFromTransport > 0);
+    final hasTcpTraffic =
+        tcpRelayCounters != null &&
+        (tcpRelayCounters.packetsFromGame > 0 ||
+            tcpRelayCounters.packetsFromTransport > 0);
+    final hasUdpTraffic =
+        udpRawCounters != null &&
+        (udpRawCounters.packetsFromGame > 0 ||
+            udpRawCounters.packetsFromTransport > 0);
+    final hasBroadcastTraffic =
+        broadcastCounters != null &&
+        (broadcastCounters.packetsFromGame > 0 ||
+            broadcastCounters.packetsFromTransport > 0);
 
-    final hasAnyGameplayTraffic = hasTcpTraffic || hasUdpTraffic ||
+    final hasAnyGameplayTraffic =
+        hasTcpTraffic ||
+        hasUdpTraffic ||
         (counters.packetsFromGame > 0 || counters.packetsFromTransport > 0);
 
     return Column(
@@ -2745,7 +2576,9 @@ class _BundleTrafficDetails extends StatelessWidget {
                     text: '${loc.get('tcp_gameplay_status')}: running / ready',
                   )
                 else
-                  _HelperText(text: '${loc.get('tcp_gameplay_status')}: no traffic'),
+                  _HelperText(
+                    text: '${loc.get('tcp_gameplay_status')}: no traffic',
+                  ),
               ],
             ),
           ),
@@ -2789,7 +2622,9 @@ class _BundleTrafficDetails extends StatelessWidget {
                     text: '${loc.get('udp_gameplay_status')}: running / ready',
                   )
                 else
-                  _HelperText(text: '${loc.get('udp_gameplay_status')}: no traffic'),
+                  _HelperText(
+                    text: '${loc.get('udp_gameplay_status')}: no traffic',
+                  ),
               ],
             ),
           ),
@@ -2797,7 +2632,8 @@ class _BundleTrafficDetails extends StatelessWidget {
         ],
 
         // Top-level gameplay total (only if rule counters aren't showing everything)
-        if (counters.packetsFromGame > 0 || counters.packetsFromTransport > 0) ...[
+        if (counters.packetsFromGame > 0 ||
+            counters.packetsFromTransport > 0) ...[
           Text(
             loc.get('realtime_traffic'),
             style: Theme.of(context).textTheme.labelLarge,
@@ -2851,13 +2687,15 @@ class _BundleTrafficDetails extends StatelessWidget {
                       ),
                       _Datum(
                         label: loc.get('label_relay_to_game'),
-                        value: broadcastCounters.packetsFromTransport.toString(),
+                        value: broadcastCounters.packetsFromTransport
+                            .toString(),
                       ),
                     ],
                   )
                 else
                   _HelperText(
-                    text: 'LAN discovery: ${broadcastRunning ? "running" : "stopped"}',
+                    text:
+                        'LAN discovery: ${broadcastRunning ? "running" : "stopped"}',
                   ),
               ],
             ),
@@ -2897,6 +2735,9 @@ bool _hasParticipantSummary(SessionInfo session) {
 bool _hasSecondaryIpInfo(SessionInfo session) {
   return session.secondaryIpEnabled ||
       session.secondaryIpFallbackUsed ||
+      (session.secondaryIpCapabilityStatus.isNotEmpty &&
+          session.secondaryIpCapabilityStatus != 'unavailable') ||
+      session.secondaryIpCapabilityReason != null ||
       (session.secondaryIpWarning != null &&
           session.secondaryIpWarning!.isNotEmpty);
 }
@@ -3427,9 +3268,6 @@ class _AdvancedBackendSettingsSection extends StatelessWidget {
     required this.gameServerHostController,
     required this.gameServerPortController,
     required this.adapterTargetHostController,
-    required this.secondaryIpController,
-    required this.secondaryIpInterfaceController,
-    required this.secondaryIpPrefixController,
     required this.adapterMode,
     required this.onAdapterModeChanged,
     required this.controlsEnabled,
@@ -3443,9 +3281,6 @@ class _AdvancedBackendSettingsSection extends StatelessWidget {
   final TextEditingController gameServerHostController;
   final TextEditingController gameServerPortController;
   final TextEditingController adapterTargetHostController;
-  final TextEditingController secondaryIpController;
-  final TextEditingController secondaryIpInterfaceController;
-  final TextEditingController secondaryIpPrefixController;
   final _AdapterMode adapterMode;
   final ValueChanged<_AdapterMode> onAdapterModeChanged;
   final bool controlsEnabled;
@@ -3587,34 +3422,6 @@ class _AdvancedBackendSettingsSection extends StatelessWidget {
                   enabled: controlsEnabled,
                 ),
               ),
-              SizedBox(
-                width: 210,
-                child: _Field(
-                  controller: secondaryIpController,
-                  label: loc.get('secondary_ip_address'),
-                  helperText: loc.get('secondary_ip_address_hint'),
-                  enabled: controlsEnabled,
-                ),
-              ),
-              SizedBox(
-                width: 180,
-                child: _Field(
-                  controller: secondaryIpInterfaceController,
-                  label: loc.get('secondary_ip_interface'),
-                  helperText: loc.get('secondary_ip_interface_hint'),
-                  enabled: controlsEnabled,
-                ),
-              ),
-              SizedBox(
-                width: 130,
-                child: _Field(
-                  controller: secondaryIpPrefixController,
-                  label: loc.get('secondary_ip_prefix'),
-                  number: true,
-                  helperText: loc.get('default_prefix_24'),
-                  enabled: controlsEnabled,
-                ),
-              ),
             ],
           ),
         ],
@@ -3661,32 +3468,6 @@ String _adapterStatusLabel(AdapterStatus status) {
     'disabled' => loc.get('adapter_disabled'),
     _ => status.status.isEmpty ? loc.get('adapter_unknown') : status.status,
   };
-}
-
-String? _localGameConnectionAddress(AdapterStatus? status) {
-  final diagAddr = status?.localGameConnectionAddress;
-  if (diagAddr != null) return diagAddr;
-  final bindHost = status?.bindHost;
-  final bindPort = status?.bindPort;
-  if (status?.status != 'ready' ||
-      bindHost == null ||
-      bindPort == null ||
-      bindPort <= 0) {
-    return null;
-  }
-  return '$bindHost:$bindPort';
-}
-
-String? _adapterBindAddress(AdapterStatus? status) {
-  final bindHost = status?.bindHost;
-  final bindPort = status?.bindPort;
-  if (status?.status != 'ready' ||
-      bindHost == null ||
-      bindPort == null ||
-      bindPort <= 0) {
-    return null;
-  }
-  return '$bindHost:$bindPort';
 }
 
 String? _adapterTargetAddress(AdapterStatus? status) {

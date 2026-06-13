@@ -8,15 +8,29 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import socket
 import sys
 import threading
 import time
 import unittest
+from dataclasses import replace
 
 # Ensure backend is importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.lan_discovery import LanPeer
+from backend.nic_detector import (
+    BroadcastCandidates,
+    CommandResult as NicCommandResult,
+    DefaultRouteInfo,
+    FakeCommandRunner as NicFakeCommandRunner,
+    ObservedAdapterState,
+    ObservedNetworkState,
+    SecondaryIpv4Entry,
+)
+from backend.nic_applier import NicApplier
+from backend.nic_coexistence import CoexistenceEnabler
+from backend.nic_restorer import ManagedRestorer
 from backend.process_port_detector import (
     ProcessPortCandidate,
     ProcessPortDetectionError,
@@ -594,7 +608,7 @@ class TestSecondaryIpHttpDetails(SecondaryIpHTTPTestBase):
         self.assertIn("source", data)
         self.assertIn("last_error", data)
 
-    def test_create_returns_detailed_secondary_ip_add_error(self):
+    def test_create_legacy_secondary_request_does_not_mutate_or_claim_ownership(self):
         status, data = self.req("POST", "/sessions/create", {
             "server_host": "192.168.1.10",
             "player_name": "CreatorA",
@@ -614,16 +628,13 @@ class TestSecondaryIpHttpDetails(SecondaryIpHTTPTestBase):
 
         self.assertEqual(status, 201)
         self.assertFalse(data["secondary_ip_enabled"])
-        self.assertTrue(data["secondary_ip_fallback_used"])
-        self.assertIn("verification failed", data["secondary_ip_warning"])
-        self.assertIn("interface 18", data["secondary_ip_warning"])
+        self.assertFalse(data["secondary_ip_fallback_used"])
+        self.assertIsNone(data["secondary_ip_warning"])
         self.assertFalse(data["backend_admin"])
         self.assertEqual(data["adapter_bind_mode"], "loopback")
         self.assertIsNone(data["secondary_ip_bind_address"])
-        self.assertEqual(
-            self.secondary.calls,
-            [("192.168.5.233", "127.0.0.1", "18", 24)],
-        )
+        self.assertEqual(self.secondary.calls, [])
+        self.assertEqual(data["advertised_address"]["source"], "localhost")
         self.assertFalse(_json_contains_key(data, "relay_token"))
 
 
@@ -752,7 +763,7 @@ class TestCreateSessionEndpoint(HTTPTestBase):
         self.assertEqual(data["adapter_status"]["status"], "stopped")
         self.assertEqual(data["adapter_status"]["adapter_type"], "local_udp_bridge")
 
-    def test_create_status_exposes_secondary_ip_fields(self):
+    def test_create_status_requires_managed_marker_for_secondary_source(self):
         status, data = self.req("POST", "/sessions/create", {
             "server_host": "192.168.1.10",
             "player_name": "CreatorA",
@@ -766,10 +777,11 @@ class TestCreateSessionEndpoint(HTTPTestBase):
 
         self.assertEqual(status, 201)
         self.assertFalse(data["secondary_ip_enabled"])
-        self.assertTrue(data["secondary_ip_fallback_used"])
-        self.assertIn("backend process is not elevated", data["secondary_ip_warning"])
+        self.assertFalse(data["secondary_ip_fallback_used"])
+        self.assertIsNone(data["secondary_ip_warning"])
         self.assertFalse(data["backend_admin"])
         self.assertEqual(data["adapter_bind_mode"], "loopback")
+        self.assertEqual(data["advertised_address"]["source"], "localhost")
         self.assertNotIn("relay_token", data)
 
     def test_create_udp_adapter_config_is_not_tcp_forward(self):
@@ -852,17 +864,30 @@ class TestCreateSessionEndpoint(HTTPTestBase):
         self.assertGreater(data["adapter_status"]["bind_port"], 0)
         self.assertEqual(
             len(data["adapter_status"]["payload_diagnostics"]["started_rule_ids"]),
-            5,
+            3,
         )
         self.assertEqual(
             data["adapter_status"]["payload_diagnostics"]["included_rule_kinds"],
             [
-                "tcp_forward",
-                "udp_forward",
                 "tcp_relay",
                 "udp_raw_bridge",
                 "udp_broadcast_forward",
             ],
+        )
+        diagnostics = data["adapter_status"]["payload_diagnostics"]
+        self.assertEqual(diagnostics["shared_local_game_port"], 27015)
+        self.assertEqual(
+            diagnostics["local_game_connection"],
+            {
+                "host": "127.0.0.1",
+                "port": 27015,
+                "tcp_available": True,
+                "udp_available": True,
+            },
+        )
+        self.assertEqual(
+            [rule["kind"] for rule in diagnostics["rules"]],
+            ["tcp_relay", "udp_raw_bridge", "udp_broadcast_forward"],
         )
         self.assertNotEqual(
             data["adapter_status"]["payload_diagnostics"][
@@ -1071,8 +1096,6 @@ class TestJoinSessionEndpoint(HTTPTestBase):
         self.assertEqual(
             diagnostics["included_rule_kinds"],
             [
-                "tcp_forward",
-                "udp_forward",
                 "tcp_relay",
                 "udp_raw_bridge",
                 "udp_broadcast_forward",
@@ -1106,6 +1129,40 @@ class TestJoinSessionEndpoint(HTTPTestBase):
         )
         self.assertFalse(diagnostics["broadcast_only_forwarding"])
         self.assertFalse(_json_contains_key(data, "relay_token"))
+
+    def test_create_and_join_use_same_local_game_connection_shape(self):
+        _, created = self.req("POST", "/sessions/create", {
+            "server_host": "192.168.1.10",
+            "player_name": "CreatorA",
+            "game_server_port": 27015,
+            "adapter_config": {
+                "enabled": True,
+                "adapter_type": "bundle",
+                "bind_host": "127.0.0.1",
+                "bind_port": 0,
+                "target_host": "127.0.0.1",
+                "target_port": 27015,
+            },
+        })
+        _, joined = self.req("POST", "/sessions/join", {
+            "server_host": "192.168.1.10",
+            "room_id": "RN4Y78",
+            "player_name": "JoinerB",
+        })
+
+        for data in (created, joined):
+            connection = data["adapter_status"]["payload_diagnostics"][
+                "local_game_connection"
+            ]
+            self.assertEqual(set(connection), {
+                "host",
+                "port",
+                "tcp_available",
+                "udp_available",
+            })
+            self.assertEqual(connection["host"], "127.0.0.1")
+            self.assertIsInstance(connection["port"], int)
+            self.assertGreater(connection["port"], 0)
 
 
 class TestStatusEndpoint(HTTPTestBase):
@@ -1463,6 +1520,1132 @@ class TestContentType(HTTPTestBase):
         ct = resp.getheader("Content-Type", "")
         conn.close()
         self.assertIn("application/json", ct)
+
+
+NIC_GUID = "{AAAA1111-0000-0000-0000-000000000001}"
+
+
+def _nic_observed_state(coexistence_state="disabled"):
+    return ObservedNetworkState(
+        adapters=[
+            ObservedAdapterState(
+                adapter_guid=NIC_GUID,
+                adapter_alias="Ethernet",
+                interface_index=12,
+                adapter_description="Test Ethernet",
+                status="Up",
+                dhcp_enabled=True,
+                primary_ipv4="192.168.5.42",
+                primary_prefix_length=24,
+                existing_secondary_ipv4=[
+                    SecondaryIpv4Entry(
+                        ip_address="192.168.5.99",
+                        prefix_length=24,
+                        skip_as_source=True,
+                        source="ActiveStore",
+                    ),
+                ],
+                default_route=DefaultRouteInfo(
+                    gateway="192.168.5.1",
+                    interface_index=12,
+                    metric=25,
+                    route_digest=(
+                        "0.0.0.0/0|if=12|gw=192.168.5.1|metric=25"
+                    ),
+                ),
+                dhcpstaticipcoexistence_state=coexistence_state,
+                broadcast_candidates=BroadcastCandidates(
+                    limited_broadcast="255.255.255.255",
+                    directed_broadcast="192.168.5.255",
+                    network_address="192.168.5.0",
+                ),
+            ),
+        ],
+        observed_at=1234.5,
+        diagnostics=["read-only fixture"],
+    )
+
+
+class _FakeNicDetector:
+    def __init__(self, state=None, error=None):
+        self.state = state or _nic_observed_state()
+        self.error = error
+        self.calls = []
+
+    def observe(self):
+        self.calls.append("observe")
+        if self.error is not None:
+            raise self.error
+        return self.state
+
+
+class TestNicSafetyEndpoints(unittest.TestCase):
+    def setUp(self):
+        self.detector = _FakeNicDetector()
+        self.applier = NicApplier(
+            observe=self.detector.observe,
+            runner=NicFakeCommandRunner(),
+            has_permission=lambda: False,
+        )
+        self.enabler = CoexistenceEnabler(
+            observe=self.detector.observe,
+            runner=NicFakeCommandRunner(),
+            has_permission=lambda: False,
+        )
+        self.server = make_server(
+            host="127.0.0.1",
+            port=0,
+            quiet=True,
+            nic_detector=self.detector,
+            nic_applier=self.applier,
+            nic_coexistence_enabler=self.enabler,
+        )
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            daemon=True,
+        )
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join(timeout=2)
+        self.server.server_close()
+
+    def req(self, method, path, body=None):
+        return _request(method, path, body=body, port=self.port)
+
+    def test_observed_state_returns_detector_payload(self):
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["selected_adapter_guid"], NIC_GUID)
+        self.assertEqual(data["observed_at"], 1234.5)
+        self.assertEqual(data["diagnostics"], ["read-only fixture"])
+        self.assertEqual(len(data["adapters"]), 1)
+        adapter = data["adapters"][0]
+        self.assertEqual(adapter["adapter_guid"], NIC_GUID)
+        self.assertEqual(adapter["primary_ipv4"], "192.168.5.42")
+        self.assertEqual(
+            adapter["existing_secondary_ipv4"][0]["skip_as_source"],
+            True,
+        )
+        self.assertEqual(
+            adapter["default_route"]["route_digest"],
+            "0.0.0.0/0|if=12|gw=192.168.5.1|metric=25",
+        )
+        self.assertEqual(
+            adapter["broadcast_candidates"]["directed_broadcast"],
+            "192.168.5.255",
+        )
+
+    def test_observed_secondary_without_marker_is_unmanaged_candidate(self):
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["unmanaged_secondary_candidates"]), 1)
+        candidate = data["unmanaged_secondary_candidates"][0]
+        self.assertEqual(candidate["adapter_guid"], NIC_GUID)
+        self.assertEqual(candidate["interface_index"], 12)
+        self.assertEqual(candidate["interface_alias"], "Ethernet")
+        self.assertEqual(candidate["ip_address"], "192.168.5.99")
+        self.assertEqual(candidate["prefix_length"], 24)
+        self.assertIs(candidate["skip_as_source"], True)
+        self.assertEqual(
+            candidate["reason"],
+            "secondary_ip_present_without_current_session_marker",
+        )
+        self.assertIsNone(self.applier.managed_secondary_marker())
+
+    def test_matching_current_session_marker_is_excluded(self):
+        self.applier._managed_marker = {
+            "adapter_guid": NIC_GUID,
+            "interface_index": 12,
+            "ip_address": "192.168.5.99",
+            "prefix_length": 24,
+            "skip_as_source": True,
+            "policy_store": "ActiveStore",
+        }
+
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["unmanaged_secondary_candidates"], [])
+
+    def test_multiple_secondaries_exclude_only_exact_managed_match(self):
+        state = _nic_observed_state()
+        adapter = replace(
+            state.adapters[0],
+            existing_secondary_ipv4=[
+                SecondaryIpv4Entry("192.168.5.99", 24, True, "ActiveStore"),
+                SecondaryIpv4Entry("192.168.5.100", 24, False, "ActiveStore"),
+                SecondaryIpv4Entry("192.168.5.101", 24, True, "ActiveStore"),
+            ],
+        )
+        self.detector.state = replace(state, adapters=[adapter])
+        self.applier._managed_marker = {
+            "adapter_guid": NIC_GUID,
+            "interface_index": 12,
+            "ip_address": "192.168.5.100",
+            "prefix_length": 24,
+            "skip_as_source": True,
+            "policy_store": "ActiveStore",
+        }
+
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [
+                candidate["ip_address"]
+                for candidate in data["unmanaged_secondary_candidates"]
+            ],
+            ["192.168.5.99", "192.168.5.101"],
+        )
+
+    def test_skip_as_source_true_does_not_create_managed_ownership(self):
+        status, observed = self.req("GET", "/api/nic/observed-state")
+        managed_status, managed = self.req("GET", "/api/nic/managed-state")
+
+        self.assertEqual(status, 200)
+        self.assertIs(
+            observed["unmanaged_secondary_candidates"][0]["skip_as_source"],
+            True,
+        )
+        self.assertEqual(managed_status, 200)
+        self.assertIsNone(managed["managed_secondary"])
+        self.assertIsNone(self.applier.managed_secondary_marker())
+
+    def test_enabled_coexistence_without_marker_is_unmanaged_candidate(self):
+        self.detector.state = _nic_observed_state("enabled")
+
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["unmanaged_coexistence_candidates"]), 1)
+        candidate = data["unmanaged_coexistence_candidates"][0]
+        self.assertEqual(candidate["adapter_guid"], NIC_GUID)
+        self.assertEqual(candidate["interface_index"], 12)
+        self.assertEqual(candidate["interface_alias"], "Ethernet")
+        self.assertEqual(candidate["state"], "enabled")
+        self.assertEqual(
+            candidate["reason"],
+            "dhcpstaticipcoexistence_enabled_without_current_session_marker",
+        )
+        self.assertIsNone(self.enabler.managed_coexistence_marker())
+
+    def test_matching_managed_coexistence_marker_is_excluded(self):
+        self.detector.state = _nic_observed_state("enabled")
+        self.enabler._managed_marker = {
+            "adapter_guid": NIC_GUID,
+            "interface_index": 12,
+            "coexistence_changed_by_us": True,
+            "coexistence_revert_to": "disabled",
+            "command_scope": "per_interface",
+        }
+
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["unmanaged_coexistence_candidates"], [])
+
+    def test_disabled_coexistence_is_not_an_unmanaged_candidate(self):
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["unmanaged_coexistence_candidates"], [])
+
+    def test_multiple_adapters_list_only_enabled_without_exact_marker(self):
+        state = _nic_observed_state("enabled")
+        matching = state.adapters[0]
+        unmanaged = replace(
+            matching,
+            adapter_guid="{BBBB2222-0000-0000-0000-000000000002}",
+            adapter_alias="Wi-Fi",
+            interface_index=22,
+            existing_secondary_ipv4=[],
+        )
+        disabled = replace(
+            matching,
+            adapter_guid="{CCCC3333-0000-0000-0000-000000000003}",
+            adapter_alias="USB Ethernet",
+            interface_index=33,
+            existing_secondary_ipv4=[],
+            dhcpstaticipcoexistence_state="disabled",
+        )
+        self.detector.state = replace(
+            state,
+            adapters=[matching, unmanaged, disabled],
+        )
+        self.enabler._managed_marker = {
+            "adapter_guid": NIC_GUID,
+            "interface_index": 12,
+            "coexistence_changed_by_us": True,
+            "coexistence_revert_to": "disabled",
+            "command_scope": "per_interface",
+        }
+
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            data["unmanaged_coexistence_candidates"],
+            [{
+                "adapter_guid": unmanaged.adapter_guid,
+                "interface_index": 22,
+                "interface_alias": "Wi-Fi",
+                "state": "enabled",
+                "reason": (
+                    "dhcpstaticipcoexistence_enabled_without_"
+                    "current_session_marker"
+                ),
+            }],
+        )
+
+    def test_observed_secondary_does_not_populate_managed_state(self):
+        status, data = self.req("GET", "/api/nic/managed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["schema_version"], "0.5-C4b")
+        self.assertIsNone(data["managed_secondary"])
+        self.assertIsNone(data["managed_coexistence"])
+        self.assertEqual(data["commands_executed"], [])
+
+    def test_managed_state_is_read_only(self):
+        status, _ = self.req("POST", "/api/nic/managed-state", {})
+        self.assertEqual(status, 405)
+        self.assertEqual(self.detector.calls, [])
+
+    def test_detector_failure_returns_degraded_payload(self):
+        self.detector.error = RuntimeError("query unavailable")
+
+        status, data = self.req("GET", "/api/nic/observed-state")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["adapters"], [])
+        self.assertIsNone(data["selected_adapter_guid"])
+        self.assertIn("query unavailable", data["last_error"])
+        self.assertTrue(data["diagnostics"])
+
+    def test_dry_run_returns_planner_payload(self):
+        status, data = self.req(
+            "POST",
+            "/api/nic/dry-run",
+            {
+                "selected_adapter_guid": NIC_GUID,
+                "candidate_secondary_ipv4": "192.168.5.233",
+                "candidate_prefix_length": 24,
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["snapshot"]["adapter_guid"], NIC_GUID)
+        self.assertTrue(data["dry_run_plan"]["is_valid_candidate"])
+        self.assertEqual(data["risk_level"], "medium")
+        self.assertTrue(data["requires_admin"])
+        self.assertTrue(data["requires_explicit_confirmation"])
+        self.assertEqual(
+            data["managed_state_preview"],
+            data["dry_run_plan"]["managed_state_preview"],
+        )
+        self.assertEqual(
+            data["restore_preview"],
+            data["dry_run_plan"]["restore_preview"],
+        )
+        self.assertIn("will_not_modify_default_route", data["will_not_do"])
+
+    def test_coexistence_unknown_is_an_optional_block_only(self):
+        self.detector.state = _nic_observed_state("unknown")
+
+        status, data = self.req(
+            "POST",
+            "/api/nic/dry-run",
+            {
+                "selected_adapter_guid": NIC_GUID,
+                "candidate_secondary_ipv4": "192.168.5.233",
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["dry_run_plan"]["is_valid_candidate"])
+        self.assertTrue(data["dry_run_plan"]["will_add_secondary_ip"])
+        self.assertNotIn(
+            "coexistence_state_unknown_modification_blocked",
+            data["blocked_reasons"],
+        )
+        self.assertEqual(
+            data["blocked_optional_changes"],
+            ["coexistence_state_unknown_modification_blocked"],
+        )
+        self.assertEqual(
+            data["blocked_optional_changes"],
+            data["dry_run_plan"]["blocked_optional_changes"],
+        )
+        self.assertIn(
+            "dhcpstaticipcoexistence state unknown; will not plan to modify it",
+            data["warnings"],
+        )
+
+    def test_invalid_adapter_guid_returns_blocked_plan(self):
+        status, data = self.req(
+            "POST",
+            "/api/nic/dry-run",
+            {
+                "selected_adapter_guid": "{NOT-AN-ADAPTER}",
+                "candidate_secondary_ipv4": "192.168.5.233",
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertIsNone(data["snapshot"])
+        self.assertEqual(data["risk_level"], "blocked")
+        self.assertIn("selected_adapter_not_found", data["blocked_reasons"])
+        self.assertFalse(data["requires_admin"])
+        self.assertFalse(data["dry_run_plan"]["will_modify_nic"])
+
+    def test_cross_subnet_is_blocked_by_default(self):
+        status, data = self.req(
+            "POST",
+            "/api/nic/dry-run",
+            {
+                "selected_adapter_guid": NIC_GUID,
+                "candidate_secondary_ipv4": "10.20.30.40",
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["risk_level"], "blocked")
+        self.assertIn("cross_subnet_locked", data["blocked_reasons"])
+        self.assertEqual(data["blocked_optional_changes"], [])
+        self.assertTrue(data["dry_run_plan"]["cross_subnet_locked"])
+        self.assertFalse(data["dry_run_plan"]["will_modify_nic"])
+
+    def test_route_only_observes_and_does_not_touch_sessions_or_admin(self):
+        manager = self.server._manager
+        sessions_before = [item.to_dict() for item in manager.list_sessions()]
+        manager.backend_has_ip_mutation_permission = lambda: self.fail(
+            "NIC preview route must not request admin/elevation state"
+        )
+        manager.create_session = lambda _body: self.fail(
+            "NIC preview route must not enter the session/protocol path"
+        )
+
+        status, data = self.req(
+            "POST",
+            "/api/nic/dry-run",
+            {
+                "selected_adapter_guid": NIC_GUID,
+                "candidate_secondary_ipv4": "192.168.5.233",
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(self.detector.calls, ["observe"])
+        self.assertEqual(
+            [item.to_dict() for item in manager.list_sessions()],
+            sessions_before,
+        )
+        self.assertTrue(data["dry_run_plan"]["planned_changes"])
+
+
+class _FakeAddObserver:
+    """Returns NIC observed states in sequence; repeats last when exhausted."""
+
+    def __init__(self, states):
+        self._states = list(states)
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        if len(self._states) == 1:
+            return self._states[0]
+        return self._states.pop(0)
+
+
+def _add_adapter(*, secondaries=None, dhcp_enabled=False, coexistence="enabled"):
+    return ObservedAdapterState(
+        adapter_guid=NIC_GUID,
+        adapter_alias="Ethernet",
+        interface_index=12,
+        adapter_description="Test Ethernet",
+        status="Up",
+        dhcp_enabled=dhcp_enabled,
+        primary_ipv4="192.168.5.42",
+        primary_prefix_length=24,
+        existing_secondary_ipv4=list(secondaries or []),
+        default_route=DefaultRouteInfo(
+            gateway="192.168.5.1",
+            interface_index=12,
+            metric=25,
+            route_digest="0.0.0.0/0|if=12|gw=192.168.5.1|metric=25",
+        ),
+        dhcpstaticipcoexistence_state=coexistence,
+        broadcast_candidates=BroadcastCandidates(
+            limited_broadcast="255.255.255.255",
+            directed_broadcast="192.168.5.255",
+            network_address="192.168.5.0",
+        ),
+    )
+
+
+def _add_state(adapter=None):
+    return ObservedNetworkState(
+        adapters=[adapter if adapter is not None else _add_adapter()],
+        observed_at=1234.5,
+        diagnostics=["fixture"],
+    )
+
+
+class TestNicAddSecondaryIpEndpoint(unittest.TestCase):
+    """v0.5-C2 POST /api/nic/add-secondary-ip controlled Add flow."""
+
+    def _make(self, observer, runner, has_permission=lambda: True):
+        applier = NicApplier(
+            observe=observer, runner=runner, has_permission=has_permission
+        )
+        server = make_server(
+            host="127.0.0.1", port=0, quiet=True, nic_applier=applier
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(lambda: thread.join(timeout=2))
+        self.addCleanup(server.shutdown)
+        return port
+
+    def _ok_runner(self):
+        runner = NicFakeCommandRunner()
+        runner.set("New-NetIPAddress", NicCommandResult(0, "ok", ""))
+        runner.set("Remove-NetIPAddress", NicCommandResult(0, "removed", ""))
+        return runner
+
+    def _added(self, ip="192.168.5.240", skip=True):
+        return SecondaryIpv4Entry(
+            ip_address=ip,
+            prefix_length=24,
+            skip_as_source=skip,
+            source="ActiveStore",
+        )
+
+    def _body(self, **overrides):
+        body = {
+            "selected_adapter_guid": NIC_GUID,
+            "candidate_secondary_ipv4": "192.168.5.240",
+            "candidate_prefix_length": 24,
+            "explicit_confirmation": True,
+            "cross_subnet_override_enabled": False,
+        }
+        body.update(overrides)
+        return body
+
+    def test_add_rejected_without_confirmation(self):
+        runner = self._ok_runner()
+        port = self._make(_FakeAddObserver([_add_state()]), runner)
+        status, data = _request(
+            "POST",
+            "/api/nic/add-secondary-ip",
+            body=self._body(explicit_confirmation=False),
+            port=port,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "add_rejected")
+        self.assertIn("explicit_confirmation_required", data["blocked_reasons"])
+        self.assertFalse(data["mutation_attempted"])
+        self.assertEqual(runner.calls, [])
+
+    def test_add_rejected_cross_subnet(self):
+        runner = self._ok_runner()
+        port = self._make(_FakeAddObserver([_add_state()]), runner)
+        status, data = _request(
+            "POST",
+            "/api/nic/add-secondary-ip",
+            body=self._body(candidate_secondary_ipv4="10.20.30.40"),
+            port=port,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "add_rejected")
+        self.assertIn("cross_subnet_locked", data["blocked_reasons"])
+        self.assertEqual(runner.calls, [])
+
+    def test_add_needs_admin_without_permission(self):
+        runner = self._ok_runner()
+        port = self._make(
+            _FakeAddObserver([_add_state()]), runner, has_permission=lambda: False
+        )
+        status, data = _request(
+            "POST", "/api/nic/add-secondary-ip", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "needs_admin")
+        self.assertTrue(data["needs_admin"])
+        self.assertFalse(data["mutation_attempted"])
+        self.assertEqual(runner.calls, [])
+
+    def test_add_success_post_state_and_skip_as_source(self):
+        runner = self._ok_runner()
+        pre = _add_state()
+        post = _add_state(_add_adapter(secondaries=[self._added(skip=True)]))
+        port = self._make(_FakeAddObserver([pre, post]), runner)
+        status, data = _request(
+            "POST", "/api/nic/add-secondary-ip", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "added")
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["candidate_present"])
+        self.assertTrue(data["skip_as_source_verified"])
+        self.assertTrue(data["primary_ipv4_unchanged"])
+        self.assertTrue(data["dhcp_unchanged"])
+        self.assertTrue(data["default_route_unchanged"])
+        self.assertEqual(data["commands_executed"], ["add_secondary_ip"])
+        self.assertIsNotNone(data["managed_state_marker"])
+        # exactly one mutation command, New-NetIPAddress with SkipAsSource
+        self.assertEqual(len(runner.calls), 1)
+        self.assertIn("New-NetIPAddress", runner.calls[0][0])
+        self.assertIn("$true", runner.calls[0][0])
+
+        observed_status, observed = _request(
+            "GET", "/api/nic/observed-state", port=port
+        )
+        self.assertEqual(observed_status, 200)
+        self.assertIn("adapters", observed)
+
+        managed_status, managed = _request(
+            "GET", "/api/nic/managed-state", port=port
+        )
+        self.assertEqual(managed_status, 200)
+        self.assertEqual(
+            managed["managed_secondary"]["ip_address"],
+            "192.168.5.240",
+        )
+        self.assertEqual(managed["managed_secondary"]["adapter_guid"], NIC_GUID)
+        self.assertEqual(managed["managed_secondary"]["interface_index"], 12)
+        self.assertEqual(managed["commands_executed"], [])
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_add_post_check_failure_triggers_rollback(self):
+        runner = self._ok_runner()
+        pre = _add_state()
+        bad_post = ObservedNetworkState(
+            adapters=[
+                ObservedAdapterState(
+                    adapter_guid=NIC_GUID,
+                    adapter_alias="Ethernet",
+                    interface_index=12,
+                    status="Up",
+                    dhcp_enabled=False,
+                    primary_ipv4="192.168.5.7",  # primary changed -> fail
+                    primary_prefix_length=24,
+                    existing_secondary_ipv4=[self._added(skip=True)],
+                    default_route=DefaultRouteInfo(
+                        route_digest="0.0.0.0/0|if=12|gw=192.168.5.1|metric=25",
+                    ),
+                    dhcpstaticipcoexistence_state="enabled",
+                ),
+            ],
+            observed_at=1.0,
+        )
+        rollback_state = _add_state(_add_adapter())  # candidate gone
+        port = self._make(
+            _FakeAddObserver([pre, bad_post, rollback_state]), runner
+        )
+        status, data = _request(
+            "POST", "/api/nic/add-secondary-ip", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "add_failed")
+        self.assertTrue(data["rollback_attempted"])
+        self.assertTrue(data["rollback_succeeded"])
+        self.assertEqual(
+            data["commands_executed"],
+            ["add_secondary_ip", "rollback_remove_secondary_ip"],
+        )
+
+    def test_no_forbidden_mutation_commands_are_issued(self):
+        runner = self._ok_runner()
+        pre = _add_state()
+        post = _add_state(_add_adapter(secondaries=[self._added(skip=True)]))
+        port = self._make(_FakeAddObserver([pre, post]), runner)
+        _request(
+            "POST", "/api/nic/add-secondary-ip", body=self._body(), port=port
+        )
+        forbidden = (
+            "New-NetRoute",
+            "Remove-NetRoute",
+            "Set-Net",
+            "netsh",
+            "-Dhcp",
+        )
+        for args, _timeout in runner.calls:
+            flat = " ".join(args)
+            for token in forbidden:
+                self.assertNotIn(token, flat)
+
+    def test_add_secondary_ip_get_is_method_not_allowed(self):
+        runner = self._ok_runner()
+        port = self._make(_FakeAddObserver([_add_state()]), runner)
+        status, data = _request(
+            "GET", "/api/nic/add-secondary-ip", port=port
+        )
+        self.assertEqual(status, 405)
+
+    def test_default_server_wires_elevation_permission_checker(self):
+        # The default-constructed Add applier AND coexistence enabler must use
+        # the real Windows elevated-admin checker, not the secondary-IP
+        # subsystem permission (which is Noop/False in fake mode).
+        from backend.nic_coexistence import has_windows_admin_rights
+
+        server = make_server(host="127.0.0.1", port=0, quiet=True)
+        try:
+            handler = server.RequestHandlerClass
+            self.assertIs(
+                handler.nic_applier._has_permission, has_windows_admin_rights
+            )
+            self.assertIs(
+                handler.nic_coexistence_enabler._has_permission,
+                has_windows_admin_rights,
+            )
+        finally:
+            server.server_close()
+
+
+class TestNicEnableCoexistenceEndpoint(unittest.TestCase):
+    """v0.5-C2.6 POST /api/nic/enable-coexistence controlled enable flow."""
+
+    def _make(self, observer, runner, has_permission=lambda: True):
+        enabler = CoexistenceEnabler(
+            observe=observer, runner=runner, has_permission=has_permission
+        )
+        server = make_server(
+            host="127.0.0.1", port=0, quiet=True,
+            nic_coexistence_enabler=enabler,
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(lambda: thread.join(timeout=2))
+        self.addCleanup(server.shutdown)
+        return port
+
+    def _ok_runner(self):
+        runner = NicFakeCommandRunner()
+        runner.set("dhcpstaticipcoexistence=enabled", NicCommandResult(0, "ok", ""))
+        runner.set("dhcpstaticipcoexistence=disabled", NicCommandResult(0, "ok", ""))
+        return runner
+
+    def _coex_adapter(self, coexistence="disabled"):
+        return ObservedAdapterState(
+            adapter_guid=NIC_GUID,
+            adapter_alias="Ethernet",
+            interface_index=12,
+            status="Up",
+            dhcp_enabled=True,
+            primary_ipv4="192.168.5.42",
+            primary_prefix_length=24,
+            existing_secondary_ipv4=[],
+            default_route=DefaultRouteInfo(
+                route_digest="0.0.0.0/0|if=12|gw=192.168.5.1|metric=25",
+            ),
+            dhcpstaticipcoexistence_state=coexistence,
+        )
+
+    def _coex_state(self, coexistence="disabled"):
+        return ObservedNetworkState(
+            adapters=[self._coex_adapter(coexistence)], observed_at=1.0
+        )
+
+    def _body(self, **overrides):
+        body = {
+            "selected_adapter_guid": NIC_GUID,
+            "explicit_confirmation": True,
+        }
+        body.update(overrides)
+        return body
+
+    def test_success_enable(self):
+        runner = self._ok_runner()
+        pre = self._coex_state("disabled")
+        post = self._coex_state("enabled")
+        port = self._make(_FakeAddObserver([pre, post]), runner)
+        status, data = _request(
+            "POST", "/api/nic/enable-coexistence", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "enabled")
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["command_scope"], "per_interface")
+        self.assertTrue(data["coexistence_enabled"])
+        self.assertTrue(data["primary_ipv4_unchanged"])
+        self.assertEqual(data["commands_executed"], ["enable_coexistence"])
+        self.assertIsNotNone(data["managed_state_marker"])
+
+    def test_already_enabled_no_op(self):
+        runner = self._ok_runner()
+        port = self._make(_FakeAddObserver([self._coex_state("enabled")]), runner)
+        status, data = _request(
+            "POST", "/api/nic/enable-coexistence", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "already_enabled")
+        self.assertFalse(data["changed"])
+        self.assertEqual(runner.calls, [])
+
+    def test_reject_unknown_state(self):
+        runner = self._ok_runner()
+        port = self._make(_FakeAddObserver([self._coex_state("unknown")]), runner)
+        status, data = _request(
+            "POST", "/api/nic/enable-coexistence", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "enable_rejected")
+        self.assertIn("coexistence_state_unknown", data["blocked_reasons"])
+        self.assertEqual(runner.calls, [])
+
+    def test_reject_without_confirmation(self):
+        runner = self._ok_runner()
+        port = self._make(_FakeAddObserver([self._coex_state("disabled")]), runner)
+        status, data = _request(
+            "POST", "/api/nic/enable-coexistence",
+            body=self._body(explicit_confirmation=False), port=port,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "enable_rejected")
+        self.assertIn("explicit_confirmation_required", data["blocked_reasons"])
+        self.assertEqual(runner.calls, [])
+
+    def test_needs_admin(self):
+        runner = self._ok_runner()
+        port = self._make(
+            _FakeAddObserver([self._coex_state("disabled")]),
+            runner, has_permission=lambda: False,
+        )
+        status, data = _request(
+            "POST", "/api/nic/enable-coexistence", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "needs_admin")
+        self.assertTrue(data["needs_admin"])
+        self.assertEqual(runner.calls, [])
+
+    def test_post_check_failure_triggers_rollback(self):
+        runner = self._ok_runner()
+        pre = self._coex_state("disabled")
+        bad_post = ObservedNetworkState(
+            adapters=[
+                ObservedAdapterState(
+                    adapter_guid=NIC_GUID,
+                    adapter_alias="Ethernet",
+                    interface_index=12,
+                    status="Up",
+                    dhcp_enabled=True,
+                    primary_ipv4="192.168.5.99",  # changed -> fail
+                    primary_prefix_length=24,
+                    existing_secondary_ipv4=[],
+                    default_route=DefaultRouteInfo(
+                        route_digest="0.0.0.0/0|if=12|gw=192.168.5.1|metric=25",
+                    ),
+                    dhcpstaticipcoexistence_state="enabled",
+                ),
+            ],
+            observed_at=2.0,
+        )
+        rollback_state = self._coex_state("disabled")
+        port = self._make(
+            _FakeAddObserver([pre, bad_post, rollback_state]), runner
+        )
+        status, data = _request(
+            "POST", "/api/nic/enable-coexistence", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "enable_failed")
+        self.assertTrue(data["rollback_attempted"])
+        self.assertTrue(data["rollback_succeeded"])
+        self.assertEqual(
+            data["commands_executed"], ["enable_coexistence", "rollback_disable_coexistence"]
+        )
+
+    def test_no_forbidden_mutation_commands(self):
+        runner = self._ok_runner()
+        pre = self._coex_state("disabled")
+        post = self._coex_state("enabled")
+        port = self._make(_FakeAddObserver([pre, post]), runner)
+        _request(
+            "POST", "/api/nic/enable-coexistence", body=self._body(), port=port
+        )
+        for args, _t in runner.calls:
+            flat = " ".join(args)
+            for token in (
+                "New-NetIPAddress", "Remove-NetIPAddress", "Set-Net",
+                "New-NetRoute", "Remove-NetRoute", "set global",
+            ):
+                self.assertNotIn(token, flat)
+
+    def test_get_is_method_not_allowed(self):
+        runner = self._ok_runner()
+        port = self._make(_FakeAddObserver([self._coex_state()]), runner)
+        status, data = _request("GET", "/api/nic/enable-coexistence", port=port)
+        self.assertEqual(status, 405)
+
+
+class _RestoreMarkers:
+    def __init__(self, secondary=None, coexistence=None):
+        self.secondary = secondary
+        self.coexistence = coexistence
+
+    def get_secondary(self):
+        return dict(self.secondary) if self.secondary else None
+
+    def clear_secondary(self):
+        self.secondary = None
+
+    def get_coexistence(self):
+        return dict(self.coexistence) if self.coexistence else None
+
+    def clear_coexistence(self):
+        self.coexistence = None
+
+
+class TestNicRestoreManagedEndpoint(unittest.TestCase):
+    """v0.5-C3 POST /api/nic/restore-managed managed cleanup flow."""
+
+    def _adapter(self, secondaries=None, coexistence="enabled"):
+        return ObservedAdapterState(
+            adapter_guid=NIC_GUID,
+            adapter_alias="Ethernet",
+            interface_index=12,
+            status="Up",
+            dhcp_enabled=True,
+            primary_ipv4="192.168.5.42",
+            primary_prefix_length=24,
+            existing_secondary_ipv4=list(secondaries or []),
+            default_route=DefaultRouteInfo(
+                route_digest="0.0.0.0/0|if=12|gw=192.168.5.1|metric=25",
+            ),
+            dhcpstaticipcoexistence_state=coexistence,
+        )
+
+    def _state(self, secondaries=None, coexistence="enabled"):
+        return ObservedNetworkState(
+            adapters=[self._adapter(secondaries, coexistence)], observed_at=1.0
+        )
+
+    def _sec(self, ip="192.168.5.240"):
+        return SecondaryIpv4Entry(
+            ip_address=ip, prefix_length=24, skip_as_source=True, source="ActiveStore"
+        )
+
+    def _secondary_marker(self):
+        return {
+            "ip_address": "192.168.5.240",
+            "prefix_length": 24,
+            "skip_as_source": True,
+            "interface_index": 12,
+            "adapter_guid": NIC_GUID,
+            "policy_store": "ActiveStore",
+        }
+
+    def _make(self, observer, runner, markers, has_permission=lambda: True):
+        restorer = ManagedRestorer(
+            observe=observer,
+            runner=runner,
+            get_secondary_marker=markers.get_secondary,
+            clear_secondary_marker=markers.clear_secondary,
+            get_coexistence_marker=markers.get_coexistence,
+            clear_coexistence_marker=markers.clear_coexistence,
+            has_permission=has_permission,
+        )
+        server = make_server(
+            host="127.0.0.1", port=0, quiet=True, nic_restorer=restorer
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(lambda: thread.join(timeout=2))
+        self.addCleanup(server.shutdown)
+        return port
+
+    def _ok_runner(self):
+        runner = NicFakeCommandRunner()
+        runner.set("Remove-NetIPAddress", NicCommandResult(0, "ok", ""))
+        runner.set("dhcpstaticipcoexistence=disabled", NicCommandResult(0, "ok", ""))
+        return runner
+
+    def _body(self, **overrides):
+        body = {"selected_adapter_guid": NIC_GUID, "explicit_confirmation": True}
+        body.update(overrides)
+        return body
+
+    def test_remove_managed_secondary_success(self):
+        runner = self._ok_runner()
+        markers = _RestoreMarkers(secondary=self._secondary_marker())
+        pre = self._state(secondaries=[self._sec()])
+        post = self._state(secondaries=[])
+        port = self._make(_FakeAddObserver([pre, post]), runner, markers)
+        status, data = _request(
+            "POST", "/api/nic/restore-managed", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "removed_secondary")
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["secondary_removed"])
+        self.assertTrue(data["managed_secondary_absent"])
+        self.assertEqual(data["commands_executed"], ["remove_managed_secondary_ip"])
+
+    def test_no_marker_nothing_to_restore(self):
+        runner = self._ok_runner()
+        markers = _RestoreMarkers()
+        port = self._make(_FakeAddObserver([self._state()]), runner, markers)
+        status, data = _request(
+            "POST", "/api/nic/restore-managed", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "nothing_to_restore")
+        self.assertFalse(data["mutation_attempted"])
+        self.assertEqual(runner.calls, [])
+
+    def test_needs_admin(self):
+        runner = self._ok_runner()
+        markers = _RestoreMarkers(secondary=self._secondary_marker())
+        port = self._make(
+            _FakeAddObserver([self._state(secondaries=[self._sec()])]),
+            runner, markers, has_permission=lambda: False,
+        )
+        status, data = _request(
+            "POST", "/api/nic/restore-managed", body=self._body(), port=port
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "needs_admin")
+        self.assertEqual(runner.calls, [])
+
+    def test_confirmation_missing_blocked(self):
+        runner = self._ok_runner()
+        markers = _RestoreMarkers(secondary=self._secondary_marker())
+        port = self._make(
+            _FakeAddObserver([self._state(secondaries=[self._sec()])]),
+            runner, markers,
+        )
+        status, data = _request(
+            "POST", "/api/nic/restore-managed",
+            body=self._body(explicit_confirmation=False), port=port,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "failed")
+        self.assertIn("explicit_confirmation_required", data["blocked_reasons"])
+        self.assertEqual(runner.calls, [])
+
+    def test_get_is_method_not_allowed(self):
+        runner = self._ok_runner()
+        markers = _RestoreMarkers()
+        port = self._make(_FakeAddObserver([self._state()]), runner, markers)
+        status, data = _request("GET", "/api/nic/restore-managed", port=port)
+        self.assertEqual(status, 405)
+
+
+class TestNicSocketSmokeEndpoint(unittest.TestCase):
+    """v0.5-C4 POST /api/nic/socket-smoke read-only bind diagnostics."""
+
+    def setUp(self):
+        self.detector = _FakeNicDetector()
+        self.server = make_server(
+            host="127.0.0.1",
+            port=0,
+            quiet=True,
+            nic_detector=self.detector,
+        )
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            daemon=True,
+        )
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join(timeout=2)
+        self.server.server_close()
+
+    def _body(self, **overrides):
+        body = {
+            "selected_adapter_guid": NIC_GUID,
+            "host": "127.0.0.1",
+            "port": 0,
+            "tcp": True,
+            "udp": True,
+            "broadcast": False,
+            "allow_broadcast_send": False,
+            "expected_interface_index": 12,
+        }
+        body.update(overrides)
+        return body
+
+    def test_localhost_success(self):
+        status, data = _request(
+            "POST",
+            "/api/nic/socket-smoke",
+            body=self._body(),
+            port=self.port,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["tcp_bind"]["ok"])
+        self.assertTrue(data["udp_bind"]["ok"])
+
+    def test_selected_adapter_missing(self):
+        status, data = _request(
+            "POST",
+            "/api/nic/socket-smoke",
+            body=self._body(selected_adapter_guid="{MISSING}"),
+            port=self.port,
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(data["ok"])
+        self.assertIn(
+            "selected_adapter_not_found",
+            {item["code"] for item in data["errors"]},
+        )
+
+    def test_bind_failure_is_structured(self):
+        held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(held.close)
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        status, data = _request(
+            "POST",
+            "/api/nic/socket-smoke",
+            body=self._body(port=held.getsockname()[1], udp=False),
+            port=self.port,
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["tcp_bind"]["error_code"], "port_in_use")
+        self.assertNotIn("traceback", json.dumps(data).lower())
+
+    def test_no_admin_required(self):
+        status, data = _request(
+            "POST",
+            "/api/nic/socket-smoke",
+            body=self._body(tcp=False),
+            port=self.port,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertNotIn("needs_admin", data)
+        self.assertNotIn("requires_admin", data)
+
+    def test_no_mutation_commands_executed(self):
+        status, data = _request(
+            "POST",
+            "/api/nic/socket-smoke",
+            body=self._body(broadcast=True),
+            port=self.port,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["commands_executed"], [])
+        self.assertEqual(self.detector.calls, ["observe", "observe"])
 
 
 # ============================================================================

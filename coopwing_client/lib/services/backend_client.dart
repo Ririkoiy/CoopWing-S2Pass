@@ -4,6 +4,7 @@ import '../models/backend_api_models.dart';
 import '../models/backend_health.dart';
 import '../models/doctor_report.dart';
 import '../models/game_profile.dart';
+import '../models/nic_api_models.dart';
 import '../models/server_preset.dart';
 
 /// v0.3-J game profile API types.
@@ -60,6 +61,42 @@ abstract class BackendClient {
   Future<Map<String, dynamic>> getSecondaryIpStatus();
 
   Future<ProcessPortScanResult> scanProcessPorts(int pid);
+
+  Future<NicObservedState> getNicObservedState();
+
+  Future<NicManagedState> getNicManagedState();
+
+  Future<NicDryRunResult> previewNicChanges({
+    required String selectedAdapterGuid,
+    required String candidateSecondaryIpv4,
+    int? candidatePrefixLength,
+    bool crossSubnetOverrideEnabled = false,
+  });
+
+  Future<NicAddSecondaryIpResult> addNicSecondaryIp({
+    required String selectedAdapterGuid,
+    required String candidateSecondaryIpv4,
+    int? candidatePrefixLength,
+    required bool explicitConfirmation,
+    String? confirmationText,
+  });
+
+  Future<NicEnableCoexistenceResult> enableNicCoexistence({
+    required String selectedAdapterGuid,
+    required bool explicitConfirmation,
+    int? expectedInterfaceIndex,
+    String? expectedCurrentState,
+    String? confirmationText,
+  });
+
+  Future<NicRestoreManagedResult> restoreNicManaged({
+    required String selectedAdapterGuid,
+    required bool explicitConfirmation,
+    bool restoreCoexistenceIfManaged = true,
+    int? expectedInterfaceIndex,
+    String? expectedManagedIp,
+    String? confirmationText,
+  });
 
   Future<BackendHealth> getHealth();
 

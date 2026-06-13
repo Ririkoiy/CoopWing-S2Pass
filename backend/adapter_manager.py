@@ -322,6 +322,29 @@ class AdapterManager:
                 rule_statuses = snapshot()
                 diagnostics = dict(status.payload_diagnostics or {})
                 diagnostics["rules"] = rule_statuses
+                diagnostics["bind_results"] = [
+                    {
+                        "rule_id": rule.get("id"),
+                        "rule_kind": rule.get("kind"),
+                        **(
+                            rule["bind_result"]
+                            if isinstance(rule.get("bind_result"), dict)
+                            else {}
+                        ),
+                    }
+                    for rule in rule_statuses
+                ]
+                rule_errors = [
+                    rule.get("last_error")
+                    for rule in rule_statuses
+                    if isinstance(rule.get("last_error"), str)
+                    and rule.get("last_error")
+                ]
+                diagnostics["last_error"] = (
+                    rule_errors[-1]
+                    if rule_errors
+                    else diagnostics.get("last_error")
+                )
                 status.payload_diagnostics = diagnostics
                 status.counters = _bundle_counters(rule_statuses)
         return status
@@ -359,17 +382,26 @@ class AdapterManager:
                 "Bundle target_port is required (1-65535)",
             )
 
-        join_no_target = config.target_port == 0
-
         try:
-            bind_port = (
-                config.bind_port
-                if config.bind_port != 0
-                else allocate_tcp_udp_port(config.bind_host)
-            )
+            join_no_target = config.target_port == 0
+            if join_no_target:
+                shared_game_host = config.bind_host
+                shared_game_port = (
+                    config.bind_port
+                    if config.bind_port != 0
+                    else allocate_tcp_udp_port(config.bind_host)
+                )
+                raw_bind_port = shared_game_port
+            else:
+                shared_game_host = config.target_host
+                shared_game_port = config.target_port
+                raw_bind_port = allocate_udp_port(
+                    config.bind_host,
+                    excluded_ports={shared_game_port},
+                )
             broadcast_bind_port = allocate_udp_port(
                 config.bind_host,
-                excluded_port=bind_port,
+                excluded_ports={shared_game_port, raw_bind_port},
             )
             raw_transport = self._bundle_transport(session_id, config)
             # Wrap in BundleTransportRouter so transport-backed bundle
@@ -379,7 +411,8 @@ class AdapterManager:
             bundle = self._bundle_from_config(
                 session_id,
                 config,
-                bind_port,
+                shared_game_port,
+                raw_bind_port,
                 broadcast_bind_port,
             )
             runner = (
@@ -413,9 +446,13 @@ class AdapterManager:
                 "BUNDLE_START_FAILED",
                 result.error_detail or "Bundle failed to start",
             )
+            error_status.bind_host = shared_game_host
+            error_status.bind_port = shared_game_port
             error_status.payload_diagnostics = self._bundle_diagnostics(
                 result.to_dict(),
                 bundle,
+                shared_game_host,
+                shared_game_port,
                 broadcast_bind_port,
             )
             return error_status
@@ -424,8 +461,8 @@ class AdapterManager:
             enabled=True,
             status=ADAPTER_STATUS_READY,
             adapter_type=ADAPTER_TYPE_BUNDLE,
-            bind_host=config.bind_host,
-            bind_port=bind_port,
+            bind_host=shared_game_host,
+            bind_port=shared_game_port,
             target_host=config.target_host,
             target_port=config.target_port,
             counters=AdapterCounters(),
@@ -433,6 +470,8 @@ class AdapterManager:
             payload_diagnostics=self._bundle_diagnostics(
                 result.to_dict(),
                 bundle,
+                shared_game_host,
+                shared_game_port,
                 broadcast_bind_port,
             ),
         )
@@ -445,101 +484,43 @@ class AdapterManager:
     def _bundle_from_config(
         session_id: str,
         config: AdapterConfig,
-        bind_port: int,
+        shared_game_port: int,
+        raw_bind_port: int,
         broadcast_bind_port: int,
     ) -> BundleConfig:
-        rule_config = {
-            "local_bind_host": config.bind_host,
-            "local_bind_port": bind_port,
-            "remote_target_host": config.target_host,
-            "remote_target_port": config.target_port,
-        }
         join_no_target = config.target_port == 0
-        if join_no_target:
-            tcp_relay_config = {
-                "local_bind_host": config.bind_host,
-                "local_bind_port": bind_port,
-            }
-            udp_raw_config = {
-                "local_bind_host": config.bind_host,
-                "local_bind_port": bind_port,
-            }
-            broadcast_config = {
-                "local_bind_host": config.bind_host,
-                "local_bind_port": broadcast_bind_port,
-                "remote_target_host": "127.0.0.1",
-                "remote_target_port": broadcast_bind_port,
-                "route_responses_to_last_sender": True,
-                "strict_target_port_match": False,
-            }
-            return BundleConfig(
-                id=f"{session_id}_bundle",
-                rules=[
-                    BundleRule(
-                        id=f"{session_id}_tcp",
-                        kind=BUNDLE_RULE_TCP_FORWARD,
-                        enabled=False,
-                        config=dict(rule_config),
-                    ),
-                    BundleRule(
-                        id=f"{session_id}_udp",
-                        kind=BUNDLE_RULE_UDP_FORWARD,
-                        enabled=False,
-                        config=dict(rule_config),
-                    ),
-                    BundleRule(
-                        id=f"{session_id}_tcp_relay",
-                        kind=BUNDLE_RULE_TCP_RELAY,
-                        enabled=True,
-                        config=tcp_relay_config,
-                    ),
-                    BundleRule(
-                        id=f"{session_id}_udp_raw",
-                        kind=BUNDLE_RULE_UDP_RAW_BRIDGE,
-                        enabled=True,
-                        config=udp_raw_config,
-                    ),
-                    BundleRule(
-                        id=f"{session_id}_udp_broadcast",
-                        kind=BUNDLE_RULE_UDP_BROADCAST_FORWARD,
-                        config=broadcast_config,
-                    ),
-                ],
-            )
         tcp_relay_config = {
             "local_bind_host": config.bind_host,
-            "local_bind_port": 0,
-            "remote_target_host": config.target_host,
-            "remote_target_port": config.target_port,
+            "local_bind_port": shared_game_port if join_no_target else 0,
         }
         udp_raw_config = {
             "local_bind_host": config.bind_host,
-            "local_bind_port": 0,
-            "remote_target_host": config.target_host,
-            "remote_target_port": config.target_port,
+            "local_bind_port": raw_bind_port,
         }
+        if not join_no_target:
+            tcp_relay_config.update({
+                "remote_target_host": config.target_host,
+                "remote_target_port": shared_game_port,
+            })
+            udp_raw_config.update({
+                "remote_target_host": config.target_host,
+                "remote_target_port": shared_game_port,
+            })
         broadcast_config = {
             "local_bind_host": config.bind_host,
             "local_bind_port": broadcast_bind_port,
-            "remote_target_host": config.target_host,
-            "remote_target_port": config.target_port,
+            "remote_target_host": (
+                config.target_host if not join_no_target else "127.0.0.1"
+            ),
+            "remote_target_port": (
+                shared_game_port if not join_no_target else broadcast_bind_port
+            ),
+            "route_responses_to_last_sender": join_no_target,
             "strict_target_port_match": False,
         }
         return BundleConfig(
             id=f"{session_id}_bundle",
             rules=[
-                BundleRule(
-                    id=f"{session_id}_tcp",
-                    kind=BUNDLE_RULE_TCP_FORWARD,
-                    enabled=True,
-                    config=dict(rule_config),
-                ),
-                BundleRule(
-                    id=f"{session_id}_udp",
-                    kind=BUNDLE_RULE_UDP_FORWARD,
-                    enabled=True,
-                    config=dict(rule_config),
-                ),
                 BundleRule(
                     id=f"{session_id}_tcp_relay",
                     kind=BUNDLE_RULE_TCP_RELAY,
@@ -588,15 +569,10 @@ class AdapterManager:
     def _bundle_diagnostics(
         result: Dict[str, object],
         bundle: BundleConfig,
+        shared_game_host: str,
+        shared_game_port: int,
         broadcast_bind_port: int,
     ) -> Dict[str, object]:
-        has_game_forward = any(
-            rule.enabled and rule.kind in {
-                BUNDLE_RULE_TCP_FORWARD,
-                BUNDLE_RULE_UDP_FORWARD,
-            }
-            for rule in bundle.rules
-        )
         has_broadcast = any(
             rule.enabled and rule.kind == BUNDLE_RULE_UDP_BROADCAST_FORWARD
             for rule in bundle.rules
@@ -609,9 +585,48 @@ class AdapterManager:
             rule.enabled and rule.kind == BUNDLE_RULE_UDP_RAW_BRIDGE
             for rule in bundle.rules
         )
+        rule_ids = {
+            rule.kind: rule.id
+            for rule in bundle.rules
+            if rule.enabled
+        }
+        started_rule_ids = result.get("started_rule_ids", [])
+        stopped_rule_ids = result.get("stopped_rule_ids", [])
+        failed_rule_id = result.get("failed_rule_id")
+        bind_results = []
+        for rule in bundle.rules:
+            if not rule.enabled:
+                continue
+            bind_status = "bound" if rule.id in started_rule_ids else "pending"
+            error = None
+            if rule.id in stopped_rule_ids:
+                bind_status = "rolled_back"
+            if rule.id == failed_rule_id:
+                bind_status = (
+                    "conflict" if result.get("bind_conflict") else "failed"
+                )
+                error = result.get("error_detail")
+            bind_result: Dict[str, object] = {
+                "rule_id": rule.id,
+                "rule_kind": rule.kind,
+                "status": bind_status,
+                "host": rule.config.get("local_bind_host"),
+                "port": rule.config.get("local_bind_port"),
+            }
+            if error is not None:
+                bind_result["error"] = error
+            bind_results.append(bind_result)
         diag: Dict[str, object] = {
             **result,
             "included_rule_kinds": [rule.kind for rule in bundle.rules],
+            "shared_local_game_port": shared_game_port,
+            "tcp_rule_id": rule_ids.get(BUNDLE_RULE_TCP_RELAY),
+            "udp_rule_id": rule_ids.get(BUNDLE_RULE_UDP_RAW_BRIDGE),
+            "broadcast_helper_rule_id": rule_ids.get(
+                BUNDLE_RULE_UDP_BROADCAST_FORWARD
+            ),
+            "bind_results": bind_results,
+            "last_error": result.get("error_detail"),
             "udp_broadcast_bind_port": broadcast_bind_port,
             "discovery_helper_connection": {
                 "host": bundle.rules[0].config.get("local_bind_host"),
@@ -620,44 +635,21 @@ class AdapterManager:
             },
             "udp_broadcast_lan_discovery_included": has_broadcast,
             "broadcast_only_forwarding": (
-                not has_game_forward
-                and not has_tcp_relay
+                not has_tcp_relay
                 and not has_udp_raw_bridge
                 and has_broadcast
             ),
             "tcp_relay_available": has_tcp_relay,
             "udp_raw_bridge_available": has_udp_raw_bridge,
-            "tcp_available": has_game_forward or has_tcp_relay,
-            "udp_available": has_game_forward or has_udp_raw_bridge,
-        }
-        # Determine bind_port for local_game_connection
-        bind_host = bundle.rules[0].config.get("local_bind_host")
-        if has_game_forward:
-            # Create/host: local_game_connection is the shared TCP/UDP
-            # port used by tcp_forward and udp_forward.
-            bind_port = bundle.rules[0].config.get("local_bind_port")
-            diag["local_game_connection"] = {
-                "host": bind_host,
-                "port": bind_port,
-                "tcp_available": True,
-                "udp_available": True,
-            }
-        elif has_tcp_relay or has_udp_raw_bridge:
-            shared_port = None
-            for rule in bundle.rules:
-                if rule.enabled and rule.kind in {
-                    BUNDLE_RULE_TCP_RELAY,
-                    BUNDLE_RULE_UDP_RAW_BRIDGE,
-                }:
-                    shared_port = rule.config.get("local_bind_port")
-                    if shared_port:
-                        break
-            diag["local_game_connection"] = {
-                "host": bind_host,
-                "port": shared_port,
+            "tcp_available": has_tcp_relay,
+            "udp_available": has_udp_raw_bridge,
+            "local_game_connection": {
+                "host": shared_game_host,
+                "port": shared_game_port,
                 "tcp_available": has_tcp_relay,
                 "udp_available": has_udp_raw_bridge,
-            }
+            },
+        }
         return diag
 
     def _profile_from_config(self, session_id: str, config: AdapterConfig) -> GameProfile:

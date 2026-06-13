@@ -67,6 +67,16 @@ void main() {
             'secondary_ip_enabled': true,
             'secondary_ip_fallback_used': false,
             'secondary_ip_warning': 'secondary IP active',
+            'secondary_ip_capability_status': 'advertised',
+            'secondary_ip_capability_address': '192.168.5.240',
+            'secondary_ip_capability_interface_index': 19,
+            'secondary_ip_capability_interface_alias': 'Ethernet',
+            'secondary_ip_capability_reason':
+                'managed_secondary_ip_bind_verified',
+            'secondary_ip_advertise_status': 'advertised',
+            'secondary_ip_advertise_reason':
+                'managed_secondary_ip_bind_verified',
+            'secondary_ip_game_address_used': true,
             'relay_token': 'must_not_be_exposed',
           },
         ),
@@ -94,6 +104,20 @@ void main() {
       expect(session.secondaryIpEnabled, isTrue);
       expect(session.secondaryIpFallbackUsed, isFalse);
       expect(session.secondaryIpWarning, 'secondary IP active');
+      expect(session.secondaryIpCapabilityStatus, 'advertised');
+      expect(session.secondaryIpCapabilityAddress, '192.168.5.240');
+      expect(session.secondaryIpCapabilityInterfaceIndex, 19);
+      expect(session.secondaryIpCapabilityInterfaceAlias, 'Ethernet');
+      expect(
+        session.secondaryIpCapabilityReason,
+        'managed_secondary_ip_bind_verified',
+      );
+      expect(session.secondaryIpAdvertiseStatus, 'advertised');
+      expect(
+        session.secondaryIpAdvertiseReason,
+        'managed_secondary_ip_bind_verified',
+      );
+      expect(session.secondaryIpGameAddressUsed, isTrue);
       expect(session.toJson().containsKey('relay_token'), isFalse);
     });
 
@@ -248,65 +272,77 @@ void main() {
       },
     );
 
-    test('ready adapter_status parses discovery_helper_connection if present', () {
-      final session = SessionInfo.fromJson(
-        _sessionJson(
-          adapterStatus: {
-            'enabled': true,
-            'status': 'ready',
-            'adapter_type': 'bundle',
-            'bind_host': '127.0.0.1',
-            'bind_port': 40100,
-            'payload_diagnostics': {
-              'discovery_helper_connection': {
-                'host': '127.0.0.1',
-                'port': 40101,
-                'udp_available': true,
-              }
-            }
-          },
-        ),
-      );
+    test(
+      'ready adapter_status parses discovery_helper_connection if present',
+      () {
+        final session = SessionInfo.fromJson(
+          _sessionJson(
+            adapterStatus: {
+              'enabled': true,
+              'status': 'ready',
+              'adapter_type': 'bundle',
+              'bind_host': '127.0.0.1',
+              'bind_port': 40100,
+              'payload_diagnostics': {
+                'discovery_helper_connection': {
+                  'host': '127.0.0.1',
+                  'port': 40101,
+                  'udp_available': true,
+                },
+              },
+            },
+          ),
+        );
 
-      final status = session.adapterStatus!;
-      expect(status.discoveryHelperConnection, isNotNull);
-      expect(status.discoveryHelperConnection!['host'], '127.0.0.1');
-      expect(status.discoveryHelperConnection!['port'], 40101);
-      expect(status.discoveryHelperConnectionAddress, '127.0.0.1:40101');
-    });
+        final status = session.adapterStatus!;
+        expect(status.discoveryHelperConnection, isNotNull);
+        expect(status.discoveryHelperConnection!['host'], '127.0.0.1');
+        expect(status.discoveryHelperConnection!['port'], 40101);
+        expect(status.discoveryHelperConnectionAddress, '127.0.0.1:40101');
+      },
+    );
 
-    test('ready adapter_status discovery_helper_connection handles missing/disabled gracefully', () {
-      final sessionDisabled = SessionInfo.fromJson(
-        _sessionJson(
-          adapterStatus: {
-            'enabled': true,
-            'status': 'ready',
-            'adapter_type': 'bundle',
-            'payload_diagnostics': {
-              'discovery_helper_connection': {
-                'host': '127.0.0.1',
-                'port': 40101,
-                'udp_available': false,
-              }
-            }
-          },
-        ),
-      );
-      expect(sessionDisabled.adapterStatus!.discoveryHelperConnectionAddress, isNull);
+    test(
+      'ready adapter_status discovery_helper_connection handles missing/disabled gracefully',
+      () {
+        final sessionDisabled = SessionInfo.fromJson(
+          _sessionJson(
+            adapterStatus: {
+              'enabled': true,
+              'status': 'ready',
+              'adapter_type': 'bundle',
+              'payload_diagnostics': {
+                'discovery_helper_connection': {
+                  'host': '127.0.0.1',
+                  'port': 40101,
+                  'udp_available': false,
+                },
+              },
+            },
+          ),
+        );
+        expect(
+          sessionDisabled.adapterStatus!.discoveryHelperConnectionAddress,
+          isNull,
+        );
 
-      final sessionMissing = SessionInfo.fromJson(
-        _sessionJson(
-          adapterStatus: {
-            'enabled': true,
-            'status': 'ready',
-            'adapter_type': 'bundle',
-            'payload_diagnostics': {}
-          },
-        ),
-      );
-      expect(sessionMissing.adapterStatus!.discoveryHelperConnection, isNull);
-      expect(sessionMissing.adapterStatus!.discoveryHelperConnectionAddress, isNull);
-    });
+        final sessionMissing = SessionInfo.fromJson(
+          _sessionJson(
+            adapterStatus: {
+              'enabled': true,
+              'status': 'ready',
+              'adapter_type': 'bundle',
+              'payload_diagnostics': {},
+            },
+          ),
+        );
+        expect(sessionMissing.adapterStatus!.discoveryHelperConnection, isNull);
+        expect(
+          sessionMissing.adapterStatus!.discoveryHelperConnectionAddress,
+          isNull,
+        );
+      },
+    );
   });
 
   group('lan discovery models', () {
@@ -357,6 +393,63 @@ void main() {
   });
 
   group('adapter_config request bodies', () {
+    test('session mutation endpoints use extended timeouts', () {
+      expect(
+        HttpBackendClient.createSessionTimeout,
+        const Duration(seconds: 45),
+      );
+      expect(HttpBackendClient.joinSessionTimeout, const Duration(seconds: 45));
+      expect(HttpBackendClient.stopSessionTimeout, const Duration(seconds: 30));
+    });
+
+    test('createSession uses its extended timeout', () async {
+      final session = await _withSessionResponseServer(
+        _sessionJson(),
+        (client) => client.createSession(
+          serverHost: '127.0.0.1',
+          serverPort: 9000,
+          serverUdpPort: 9001,
+          playerName: 'Alice',
+          gameServerPort: 27015,
+          bindHost: '127.0.0.1',
+          bindPort: 0,
+        ),
+        delay: const Duration(milliseconds: 100),
+        clientTimeout: const Duration(milliseconds: 20),
+      );
+
+      expect(session.sessionId, 's_test');
+    });
+
+    test('joinSession uses its extended timeout', () async {
+      final session = await _withSessionResponseServer(
+        _sessionJson(),
+        (client) => client.joinSession(
+          serverHost: '127.0.0.1',
+          serverPort: 9000,
+          serverUdpPort: 9001,
+          roomId: 'ABC234',
+          playerName: 'Bob',
+          gameServerHost: '127.0.0.1',
+        ),
+        delay: const Duration(milliseconds: 100),
+        clientTimeout: const Duration(milliseconds: 20),
+      );
+
+      expect(session.sessionId, 's_test');
+    });
+
+    test('stopSession uses its extended timeout', () async {
+      final session = await _withSessionResponseServer(
+        _sessionJson(),
+        (client) => client.stopSession('s_test'),
+        delay: const Duration(milliseconds: 100),
+        clientTimeout: const Duration(milliseconds: 20),
+      );
+
+      expect(session.sessionId, 's_test');
+    });
+
     test('HTTP client parses v2 participants from session response', () async {
       final session = await _withSessionResponseServer(
         _sessionJson(
@@ -477,29 +570,34 @@ void main() {
       });
     });
 
-    test('Bundle no-target adds expected adapter_config to join request', () async {
-      final capture = await _withCaptureServer((client) {
-        return client.joinSession(
-          serverHost: '127.0.0.1',
-          serverPort: 9000,
-          serverUdpPort: 9001,
-          roomId: 'ABC234',
-          playerName: 'Bob',
-          gameServerHost: '127.0.0.1',
-          adapterConfig: AdapterConfig.bundle(targetPort: 0),
-        );
-      });
+    test(
+      'Bundle no-target adds expected adapter_config to join request',
+      () async {
+        final capture = await _withCaptureServer((client) {
+          return client.joinSession(
+            serverHost: '127.0.0.1',
+            serverPort: 9000,
+            serverUdpPort: 9001,
+            roomId: 'ABC234',
+            playerName: 'Bob',
+            gameServerHost: '127.0.0.1',
+            adapterConfig: AdapterConfig.bundle(targetPort: 0),
+          );
+        });
 
-      expect(capture.body.containsKey('game_server_port'), isFalse);
-      expect(
-        (capture.body['adapter_config'] as Map<String, Object?>)['adapter_type'],
-        'bundle',
-      );
-      expect(
-        (capture.body['adapter_config'] as Map<String, Object?>)['target_port'],
-        0,
-      );
-    });
+        expect(capture.body.containsKey('game_server_port'), isFalse);
+        expect(
+          (capture.body['adapter_config']
+              as Map<String, Object?>)['adapter_type'],
+          'bundle',
+        );
+        expect(
+          (capture.body['adapter_config']
+              as Map<String, Object?>)['target_port'],
+          0,
+        );
+      },
+    );
 
     test('UDP Only adds expected adapter_config to join request', () async {
       final capture = await _withCaptureServer((client) {
@@ -891,16 +989,20 @@ void _gameApiHttpTests() {
     }
   });
 
-  test('connection refused surfaces BackendError offline', () async {
+  test('unreachable request timeout is not classified as offline', () async {
+    final closedServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final closedPort = closedServer.port;
+    await closedServer.close(force: true);
     final client = HttpBackendClient(
-      baseUrl: 'http://127.0.0.1:1',
+      baseUrl: 'http://127.0.0.1:$closedPort',
       timeout: const Duration(milliseconds: 200),
     );
     try {
       await client.listGames();
       fail('expected BackendError');
     } on BackendError catch (e) {
-      expect(e.code, 'BACKEND_OFFLINE');
+      expect(e.code, 'BACKEND_TIMEOUT');
+      expect(e.message, contains('refresh sessions/status'));
     }
     client.dispose();
   });
@@ -1031,11 +1133,7 @@ void _gameApiHttpTests() {
         'adapter_type': 'bundle',
         'payload_diagnostics': {
           'rules': [
-            {
-              'id': 'tcp_relay',
-              'kind': 'tcp_relay',
-              'running': true,
-            },
+            {'id': 'tcp_relay', 'kind': 'tcp_relay', 'running': true},
           ],
         },
       });
@@ -1080,6 +1178,102 @@ void _gameApiHttpTests() {
 
       expect(status.localGameConnection, isNotNull);
       expect(status.localGameConnectionAddress, '127.0.0.1:40001');
+    });
+
+    test('Session prefers advertised_address over local_game_connection', () {
+      final session = SessionInfo.fromJson(
+        _sessionJson(
+          adapterStatus: {
+            'enabled': true,
+            'status': 'ready',
+            'adapter_type': 'bundle',
+            'payload_diagnostics': {
+              'local_game_connection': {'host': '127.0.0.1', 'port': 40001},
+            },
+          },
+          extra: {
+            'advertised_address': {
+              'host': '192.168.5.240',
+              'port': 40001,
+              'source': 'secondary_ip',
+              'bind_verified': true,
+              'confidence': 'experimental',
+              'reason': 'managed_secondary_ip_bind_verified',
+            },
+          },
+        ),
+      );
+
+      expect(session.displayedGameAddress, '192.168.5.240:40001');
+      expect(session.advertisedAddress?.source, 'secondary_ip');
+      expect(session.advertisedAddress?.bindVerified, isTrue);
+      expect(
+        session.toJson()['advertised_address'],
+        session.advertisedAddress?.toJson(),
+      );
+    });
+
+    test('Missing advertised_address falls back to local_game_connection', () {
+      final session = SessionInfo.fromJson(
+        _sessionJson(
+          adapterStatus: {
+            'enabled': true,
+            'status': 'ready',
+            'adapter_type': 'bundle',
+            'payload_diagnostics': {
+              'local_game_connection': {'host': '127.0.0.1', 'port': 41001},
+            },
+          },
+        ),
+      );
+
+      expect(session.advertisedAddress, isNull);
+      expect(session.displayedGameAddress, '127.0.0.1:41001');
+    });
+
+    test('Bundle diagnostics fields parse safely with legacy fallback', () {
+      final status = AdapterStatus.fromJson({
+        'enabled': true,
+        'status': 'ready',
+        'adapter_type': 'bundle',
+        'payload_diagnostics': {
+          'local_game_connection': {'host': '127.0.0.1', 'port': 40001},
+          'shared_local_game_port': 40001,
+          'tcp_rule_id': 's_tcp_relay',
+          'udp_rule_id': 's_udp_raw',
+          'broadcast_helper_rule_id': 's_broadcast',
+          'started_rule_ids': ['s_tcp_relay', 's_udp_raw', 42],
+          'bind_results': [
+            {
+              'rule_id': 's_tcp_relay',
+              'rule_kind': 'tcp_relay',
+              'status': 'bound',
+            },
+          ],
+          'last_error': 'bind failed',
+        },
+      });
+
+      expect(status.sharedLocalGamePort, 40001);
+      expect(status.tcpRuleId, 's_tcp_relay');
+      expect(status.udpRuleId, 's_udp_raw');
+      expect(status.broadcastHelperRuleId, 's_broadcast');
+      expect(status.startedRuleIds, ['s_tcp_relay', 's_udp_raw']);
+      expect(status.bindResults, hasLength(1));
+      expect(status.diagnosticsLastError, 'bind failed');
+
+      final legacy = AdapterStatus.fromJson({
+        'enabled': true,
+        'status': 'ready',
+        'adapter_type': 'bundle',
+        'payload_diagnostics': {
+          'local_game_connection': {'host': '127.0.0.1', 'port': 41001},
+        },
+      });
+      expect(legacy.sharedLocalGamePort, 41001);
+      expect(legacy.tcpRuleId, isNull);
+      expect(legacy.startedRuleIds, isEmpty);
+      expect(legacy.bindResults, isEmpty);
     });
 
     test('Top-level counters aggregate gameplay traffic only', () {
@@ -1491,10 +1685,15 @@ Map<String, Object?> _sessionJson({
 
 Future<SessionInfo> _withSessionResponseServer(
   Map<String, Object?> response,
-  Future<Object?> Function(HttpBackendClient client) action,
-) async {
+  Future<Object?> Function(HttpBackendClient client) action, {
+  Duration delay = Duration.zero,
+  Duration clientTimeout = const Duration(seconds: 5),
+}) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final subscription = server.listen((request) async {
+    if (delay > Duration.zero) {
+      await Future<void>.delayed(delay);
+    }
     request.response.statusCode = 200;
     request.response.headers.contentType = ContentType.json;
     request.response.write(jsonEncode(response));
@@ -1502,7 +1701,7 @@ Future<SessionInfo> _withSessionResponseServer(
   });
   final client = HttpBackendClient(
     baseUrl: 'http://127.0.0.1:${server.port}',
-    timeout: const Duration(seconds: 5),
+    timeout: clientTimeout,
   );
   try {
     return await action(client) as SessionInfo;

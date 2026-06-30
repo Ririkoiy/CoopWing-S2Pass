@@ -10,6 +10,16 @@ Language: 简体中文 | [English](#english)
 
 它不是稳定版产品。兼容性取决于游戏网络模型、端口行为、NAT/防火墙、VPS 质量和用户确认的配置。
 
+## 名字说明
+
+Co-opWinG 可以理解为：
+
+## 合翼卫
+
+“Co-op” 对应合作联机，“Wing” 有“翼”的含义。
+
+*合翼卫？卫什么啊？何意味啊？*
+
 ## 当前功能
 
 - Windows preview desktop UI，产品显示名为 **Co-opWinG**。

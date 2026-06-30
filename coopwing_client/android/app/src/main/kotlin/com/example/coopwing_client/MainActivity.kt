@@ -1,4 +1,4 @@
-package com.example.s2pass_flutter_mock
+package com.example.coopwing_client
 
 import io.flutter.embedding.android.FlutterActivity
 

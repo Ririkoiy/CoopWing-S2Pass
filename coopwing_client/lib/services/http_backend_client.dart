@@ -27,6 +27,8 @@ class HttpBackendClient implements BackendClient {
   static const stopSessionTimeout = Duration(seconds: 30);
   static const nicReadTimeout = Duration(seconds: 15);
   static const nicMutationTimeout = Duration(seconds: 45);
+  static const scanSnapshotTimeout = Duration(seconds: 30);
+  static const runningGamesTimeout = Duration(seconds: 30);
 
   final String baseUrl;
   final Duration _timeout;
@@ -386,38 +388,32 @@ class HttpBackendClient implements BackendClient {
   }
 
   @override
-  Future<DoctorReport> runDoctor() {
-    throw UnsupportedError(
-      'HttpBackendClient does not run diagnostics in P4.2.',
+  Future<DoctorReport> runDoctor() async {
+    throw const BackendError(
+      code: 'DOCTOR_UNAVAILABLE',
+      message:
+          'Network Doctor is not available from the bundled backend in this preview.',
     );
   }
 
   @override
-  Future<String> getDoctorStatus() {
-    throw UnsupportedError(
-      'HttpBackendClient does not run diagnostics in P4.2.',
-    );
+  Future<String> getDoctorStatus() async {
+    return 'idle';
   }
 
   @override
-  Future<List<DoctorReport>> getDoctorReports() {
-    throw UnsupportedError(
-      'HttpBackendClient does not run diagnostics in P4.2.',
-    );
+  Future<List<DoctorReport>> getDoctorReports() async {
+    return const [];
   }
 
   @override
-  Future<DoctorReport?> getLastReport() {
-    throw UnsupportedError(
-      'HttpBackendClient does not run diagnostics in P4.2.',
-    );
+  Future<DoctorReport?> getLastReport() async {
+    return null;
   }
 
   @override
-  Future<List<LogEvent>> getLogs() {
-    throw UnsupportedError(
-      'HttpBackendClient does not serve app logs in P4.2.',
-    );
+  Future<List<LogEvent>> getLogs() async {
+    return const [];
   }
 
   @override
@@ -547,13 +543,15 @@ class HttpBackendClient implements BackendClient {
 
   @override
   Future<GameProfileDto> getGame(String gameId) async {
-    final json = await _request('GET', '/api/games/$gameId');
+    final encodedGameId = Uri.encodeComponent(gameId);
+    final json = await _request('GET', '/api/games/$encodedGameId');
     return GameProfileDto.fromJson(json);
   }
 
   @override
   Future<void> deleteGame(String gameId) async {
-    await _request('DELETE', '/api/games/$gameId');
+    final encodedGameId = Uri.encodeComponent(gameId);
+    await _request('DELETE', '/api/games/$encodedGameId');
   }
 
   @override
@@ -568,9 +566,10 @@ class HttpBackendClient implements BackendClient {
       'include_low_confidence': includeLowConfidence,
     };
     if (processId != null) body['process_id'] = processId;
+    final encodedGameId = Uri.encodeComponent(gameId);
     final json = await _request(
       'POST',
-      '/api/games/$gameId/scan-ports',
+      '/api/games/$encodedGameId/scan-ports',
       body: body,
     );
     return ScanResultDto.fromJson(json);
@@ -586,12 +585,75 @@ class HttpBackendClient implements BackendClient {
       'tcp_ports': tcpPorts,
       'udp_ports': udpPorts,
     };
+    final encodedGameId = Uri.encodeComponent(gameId);
     final json = await _request(
       'POST',
-      '/api/games/$gameId/confirm-ports',
+      '/api/games/$encodedGameId/confirm-ports',
       body: body,
     );
     return GameProfileDto.fromJson(json);
+  }
+
+  @override
+  Future<ScanSnapshotDto> scanProcessPortSnapshot({
+    int? targetPid,
+    String? targetExe,
+    String stage = 'manual',
+    String? platformHint,
+  }) async {
+    final body = <String, Object?>{
+      'stage': stage,
+      if (targetPid != null) 'target_pid': targetPid,
+      if (targetExe != null) 'target_exe': targetExe,
+      if (platformHint != null) 'platform_hint': platformHint,
+    };
+    final json = await _request(
+      'POST',
+      '/process-ports/scan-snapshot',
+      body: body,
+      timeout: scanSnapshotTimeout,
+    );
+    return ScanSnapshotDto.fromJson(json);
+  }
+
+  @override
+  Future<ProfileSuggestionDto> suggestProcessPortProfile({
+    required List<ScanSnapshotDto> snapshots,
+    String? platformHint,
+    String? steamAppid,
+    String? gameName,
+    Map<String, Object?>? curatedProfile,
+  }) async {
+    final body = <String, Object?>{
+      'snapshots': snapshots.map((s) => s.toJson()).toList(),
+      if (platformHint != null) 'platform_hint': platformHint,
+      if (steamAppid != null) 'steam_appid': steamAppid,
+      if (gameName != null) 'game_name': gameName,
+      if (curatedProfile != null) 'curated_profile': curatedProfile,
+    };
+    final json = await _request(
+      'POST',
+      '/process-ports/suggest-profile',
+      body: body,
+    );
+    return ProfileSuggestionDto.fromJson(json);
+  }
+
+  @override
+  Future<List<RunningGameCandidateDto>> detectRunningGames() async {
+    final json = await _request(
+      'GET',
+      '/process-ports/running-games',
+      timeout: runningGamesTimeout,
+    );
+    final gamesJson = json['games'];
+    if (gamesJson is! List) {
+      return const [];
+    }
+    return gamesJson
+        .whereType<Map>()
+        .map((item) => RunningGameCandidateDto.fromJson(_asObjectMap(item)))
+        .toList(growable: false);
   }
 }
 

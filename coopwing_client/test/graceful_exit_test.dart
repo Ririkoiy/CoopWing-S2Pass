@@ -2,13 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/app.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/models/nic_api_models.dart';
-import 'package:s2pass_flutter_mock/services/backend_process_manager.dart';
-import 'package:s2pass_flutter_mock/services/graceful_exit_coordinator.dart';
-import 'package:s2pass_flutter_mock/services/mock_backend_client.dart';
-import 'package:s2pass_flutter_mock/services/window_close_gateway.dart';
+import 'package:coopwing_client/app.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/models/nic_api_models.dart';
+import 'package:coopwing_client/services/backend_process_manager.dart';
+import 'package:coopwing_client/services/graceful_exit_coordinator.dart';
+import 'package:coopwing_client/services/mock_backend_client.dart';
+import 'package:coopwing_client/services/window_close_gateway.dart';
 
 const _guid = '{AAAA1111-0000-0000-0000-000000000001}';
 

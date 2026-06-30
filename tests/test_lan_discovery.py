@@ -74,7 +74,7 @@ class TestLanDiscoveryConfig(unittest.TestCase):
         self.assertGreater(c.announce_interval_seconds, 0)
         self.assertGreater(c.peer_timeout_seconds, 0)
         self.assertEqual(c.product_name, "Co-opWinG")
-        self.assertEqual(c.version, "0.4.0")
+        self.assertEqual(c.version, "0.6.0")
         self.assertEqual(c.instance_name, "")
 
     def test_custom_values(self):

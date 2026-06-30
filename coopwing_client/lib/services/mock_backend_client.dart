@@ -31,16 +31,18 @@ class MockBackendException implements Exception {
 }
 
 class MockBackendClient implements BackendClient {
-  MockBackendClient() {
+  MockBackendClient({this.includeDemoRunningGame = false}) {
     _emit('backend_ready', 'Backend', 'INFO', 'Mock backend ready.');
     _emit('profile_loaded', 'Profiles', 'INFO', 'Loaded mock game profiles.');
   }
 
+  final bool includeDemoRunningGame;
+
   static const defaultRelayHost = String.fromEnvironment(
     'COOPWING_DEFAULT_RELAY_HOST',
-    defaultValue: '120.27.210.184',
+    defaultValue: 'relay.example.invalid',
   );
-  static const previewVersion = '0.4.0-preview';
+  static const previewVersion = '0.6.0-preview';
   static const defaultBackendApiPort = 21520;
 
   final StreamController<AppEvent> _events =
@@ -1540,7 +1542,14 @@ class MockBackendClient implements BackendClient {
   @override
   Future<void> deleteGame(String gameId) async {
     await _mockDelay();
+    final before = _gameProfiles.length;
     _gameProfiles.removeWhere((g) => g.gameId == gameId);
+    if (_gameProfiles.length == before) {
+      throw const BackendError(
+        code: 'GAME_NOT_FOUND',
+        message: 'Game profile not found.',
+      );
+    }
   }
 
   @override
@@ -1658,12 +1667,153 @@ class MockBackendClient implements BackendClient {
     );
   }
 
-  ApiResponse<T> mockSuccessEnvelope<T>(T data) {
-    return ApiResponse<T>.success(data);
+  @override
+  Future<ScanSnapshotDto> scanProcessPortSnapshot({
+    int? targetPid,
+    String? targetExe,
+    String stage = 'manual',
+    String? platformHint,
+  }) async {
+    await _mockDelay();
+    final pid = targetPid ?? 12345;
+    final exe = targetExe ?? r'C:\Games\Resident Evil 6\BH6.exe';
+    final detectedPlatform = platformHint ?? 'steam';
+
+    final observations = [
+      PortObservationDto(
+        protocol: 'udp',
+        localAddress: '0.0.0.0',
+        localPort: 27015,
+        pid: pid,
+        processName: 'BH6.exe',
+        processRole: 'target_game',
+        confidence: 'high',
+        reasons: const ['target_game owns UDP bound endpoint 27015'],
+      ),
+      PortObservationDto(
+        protocol: 'tcp',
+        localAddress: '127.0.0.1',
+        localPort: 443,
+        pid: 1234,
+        processName: 'steamwebhelper.exe',
+        processRole: 'steam_helper',
+        confidence: 'ignored',
+        reasons: const ['ignored: Steam web/helper HTTPS noise'],
+      ),
+    ];
+
+    final countsByProtocol = {'udp': 1, 'tcp': 1};
+    final countsByConfidence = {'high': 1, 'ignored': 1};
+    final countsByRole = {'target_game': 1, 'steam_helper': 1};
+
+    final summary = {
+      'total_observations': 2,
+      'counts_by_protocol': countsByProtocol,
+      'counts_by_confidence': countsByConfidence,
+      'counts_by_role': countsByRole,
+    };
+
+    final processTree = [
+      ProcessInfoDto(
+        pid: 1234,
+        ppid: 1000,
+        name: 'steam.exe',
+        exe: r'C:\Program Files (x86)\Steam\steam.exe',
+        commandLine: 'steam.exe',
+      ),
+      ProcessInfoDto(
+        pid: pid,
+        ppid: 1234,
+        name: 'BH6.exe',
+        exe: exe,
+        commandLine: 'BH6.exe',
+      ),
+    ];
+
+    return ScanSnapshotDto(
+      stage: stage,
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      targetPid: pid,
+      targetExe: exe,
+      detectedPlatform: detectedPlatform,
+      processTree: processTree,
+      observations: observations,
+      summary: summary,
+    );
   }
 
-  ApiResponse<T> mockErrorEnvelope<T>(ApiError error) {
-    return ApiResponse<T>.failure(error);
+  @override
+  Future<ProfileSuggestionDto> suggestProcessPortProfile({
+    required List<ScanSnapshotDto> snapshots,
+    String? platformHint,
+    String? steamAppid,
+    String? gameName,
+    Map<String, Object?>? curatedProfile,
+  }) async {
+    await _mockDelay();
+    final platform = platformHint ?? 'steam';
+    final recommendedMode = platform == 'steam' ? 'steam_profile' : 'udp_only';
+    final rules = [
+      const CandidateRuleDto(
+        type: 'udp_forward',
+        protocol: 'udp',
+        localPort: 27015,
+        targetPort: 27015,
+        confidence: 'high',
+        reasons: ['target_game owns UDP bound endpoint 27015'],
+        source: 'observed',
+      ),
+    ];
+
+    final warnings = <String>[
+      if (platform == 'steam')
+        'Steam platform detected with only medium/low candidates. Steamworks P2P / '
+            'SDR traffic may not be convertible into LAN or server-port forwarding.',
+    ];
+
+    final diagnostics = {
+      'steam_p2p_suspicion': platform == 'steam' ? 'high' : 'none',
+      'sdr_suspicion': platform == 'steam' ? 'high' : 'none',
+      'ignored_noise_count': 1,
+      'matched_steam_presets': const ['steam_p2p_nat'],
+    };
+
+    return ProfileSuggestionDto(
+      gameName: gameName ?? 'Resident Evil 6',
+      platform: platform,
+      recommendedMode: recommendedMode,
+      confidence: 'high',
+      warnings: warnings,
+      candidateRules: rules,
+      diagnostics: diagnostics,
+      applyRequiresConfirmation: true,
+    );
+  }
+
+  @override
+  Future<List<RunningGameCandidateDto>> detectRunningGames() async {
+    await _mockDelay();
+    if (!includeDemoRunningGame) {
+      return const [];
+    }
+    return const [
+      RunningGameCandidateDto(
+        pid: 12345,
+        ppid: 1000,
+        processName: 'BH6.exe',
+        exe: r'D:\SteamLibrary\steamapps\common\Resident Evil 6\BH6.exe',
+        platform: 'steam',
+        steamAppid: '221040',
+        displayName: 'Resident Evil 6',
+        installDir: 'Resident Evil 6',
+        confidence: 'high',
+        reasons: [
+          'process executable is under Steam library',
+          'matched appmanifest installdir',
+          'process is currently running',
+        ],
+      ),
+    ];
   }
 
   void dispose() {

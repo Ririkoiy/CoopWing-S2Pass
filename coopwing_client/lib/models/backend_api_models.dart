@@ -1208,3 +1208,339 @@ double? _nullableAsDouble(Object? value) {
 }
 
 String _snakeKey(List<String> parts) => parts.join('_');
+
+class ProcessInfoDto {
+  const ProcessInfoDto({
+    required this.pid,
+    this.ppid,
+    required this.name,
+    this.exe,
+    this.commandLine,
+  });
+
+  final int pid;
+  final int? ppid;
+  final String name;
+  final String? exe;
+  final String? commandLine;
+
+  factory ProcessInfoDto.fromJson(Map<String, Object?> json) {
+    return ProcessInfoDto(
+      pid: _asInt(json['pid']),
+      ppid: _nullableAsInt(json['ppid']),
+      name: json['name'] as String? ?? '',
+      exe: _nullableAsString(json['exe']),
+      commandLine: _nullableAsString(json['command_line']),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'pid': pid,
+      if (ppid != null) 'ppid': ppid,
+      'name': name,
+      if (exe != null) 'exe': exe,
+      if (commandLine != null) 'command_line': commandLine,
+    };
+  }
+}
+
+class PortObservationDto {
+  const PortObservationDto({
+    required this.protocol,
+    required this.localAddress,
+    required this.localPort,
+    this.remoteAddress,
+    this.remotePort,
+    this.state,
+    this.pid,
+    this.processName,
+    required this.processRole,
+    required this.confidence,
+    this.reasons = const [],
+  });
+
+  final String protocol;
+  final String localAddress;
+  final int localPort;
+  final String? remoteAddress;
+  final int? remotePort;
+  final String? state;
+  final int? pid;
+  final String? processName;
+  final String processRole;
+  final String confidence;
+  final List<String> reasons;
+
+  factory PortObservationDto.fromJson(Map<String, Object?> json) {
+    final reasonsJson = json['reasons'];
+    return PortObservationDto(
+      protocol: json['protocol'] as String? ?? '',
+      localAddress: json['local_address'] as String? ?? '',
+      localPort: _asInt(json['local_port']),
+      remoteAddress: _nullableAsString(json['remote_address']),
+      remotePort: _nullableAsInt(json['remote_port']),
+      state: _nullableAsString(json['state']),
+      pid: _nullableAsInt(json['pid']),
+      processName: _nullableAsString(json['process_name']),
+      processRole: json['process_role'] as String? ?? 'unknown',
+      confidence: json['confidence'] as String? ?? 'low',
+      reasons: reasonsJson is List
+          ? reasonsJson.whereType<String>().toList(growable: false)
+          : const [],
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'protocol': protocol,
+      'local_address': localAddress,
+      'local_port': localPort,
+      if (remoteAddress != null) 'remote_address': remoteAddress,
+      if (remotePort != null) 'remote_port': remotePort,
+      if (state != null) 'state': state,
+      if (pid != null) 'pid': pid,
+      if (processName != null) 'process_name': processName,
+      'process_role': processRole,
+      'confidence': confidence,
+      'reasons': reasons,
+    };
+  }
+}
+
+class ScanSnapshotDto {
+  const ScanSnapshotDto({
+    required this.stage,
+    required this.timestampMs,
+    this.targetPid,
+    this.targetExe,
+    this.detectedPlatform,
+    this.steamAppid,
+    this.processTree = const [],
+    this.observations = const [],
+    this.summary = const {},
+  });
+
+  final String stage;
+  final int timestampMs;
+  final int? targetPid;
+  final String? targetExe;
+  final String? detectedPlatform;
+  final String? steamAppid;
+  final List<ProcessInfoDto> processTree;
+  final List<PortObservationDto> observations;
+  final Map<String, Object?> summary;
+
+  factory ScanSnapshotDto.fromJson(Map<String, Object?> json) {
+    final treeJson = json['process_tree'];
+    final obsJson = json['observations'];
+    final summaryJson = json['summary'];
+    return ScanSnapshotDto(
+      stage: json['stage'] as String? ?? 'manual',
+      timestampMs: _asInt(json['timestamp_ms']),
+      targetPid: _nullableAsInt(json['target_pid']),
+      targetExe: _nullableAsString(json['target_exe']),
+      detectedPlatform: _nullableAsString(json['detected_platform']),
+      steamAppid: _nullableAsString(json['steam_appid']),
+      processTree: treeJson is List
+          ? treeJson
+                .whereType<Map>()
+                .map((item) => ProcessInfoDto.fromJson(_asObjectMap(item)!))
+                .toList(growable: false)
+          : const [],
+      observations: obsJson is List
+          ? obsJson
+                .whereType<Map>()
+                .map((item) => PortObservationDto.fromJson(_asObjectMap(item)!))
+                .toList(growable: false)
+          : const [],
+      summary: summaryJson is Map ? _asObjectMap(summaryJson)! : const {},
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'stage': stage,
+      'timestamp_ms': timestampMs,
+      if (targetPid != null) 'target_pid': targetPid,
+      if (targetExe != null) 'target_exe': targetExe,
+      if (detectedPlatform != null) 'detected_platform': detectedPlatform,
+      if (steamAppid != null) 'steam_appid': steamAppid,
+      'process_tree': processTree
+          .map((p) => p.toJson())
+          .toList(growable: false),
+      'observations': observations
+          .map((o) => o.toJson())
+          .toList(growable: false),
+      'summary': summary,
+    };
+  }
+}
+
+class RunningGameCandidateDto {
+  const RunningGameCandidateDto({
+    required this.pid,
+    this.ppid,
+    required this.processName,
+    required this.exe,
+    required this.platform,
+    this.steamAppid,
+    this.displayName,
+    this.installDir,
+    required this.confidence,
+    this.reasons = const [],
+  });
+
+  final int pid;
+  final int? ppid;
+  final String processName;
+  final String exe;
+  final String platform;
+  final String? steamAppid;
+  final String? displayName;
+  final String? installDir;
+  final String confidence;
+  final List<String> reasons;
+
+  factory RunningGameCandidateDto.fromJson(Map<String, Object?> json) {
+    final reasonsJson = json['reasons'];
+    return RunningGameCandidateDto(
+      pid: _asInt(json['pid']),
+      ppid: _nullableAsInt(json['ppid']),
+      processName: json['process_name'] as String? ?? '',
+      exe: json['exe'] as String? ?? '',
+      platform: json['platform'] as String? ?? 'unknown',
+      steamAppid: _nullableAsString(json['steam_appid']),
+      displayName: _nullableAsString(json['display_name']),
+      installDir: _nullableAsString(json['install_dir']),
+      confidence: json['confidence'] as String? ?? 'low',
+      reasons: reasonsJson is List
+          ? reasonsJson.whereType<String>().toList(growable: false)
+          : const [],
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'pid': pid,
+      if (ppid != null) 'ppid': ppid,
+      'process_name': processName,
+      'exe': exe,
+      'platform': platform,
+      if (steamAppid != null) 'steam_appid': steamAppid,
+      if (displayName != null) 'display_name': displayName,
+      if (installDir != null) 'install_dir': installDir,
+      'confidence': confidence,
+      'reasons': reasons,
+    };
+  }
+}
+
+class CandidateRuleDto {
+  const CandidateRuleDto({
+    required this.type,
+    required this.protocol,
+    required this.localPort,
+    required this.targetPort,
+    required this.confidence,
+    this.reasons = const [],
+    this.source,
+  });
+
+  final String type;
+  final String protocol;
+  final int localPort;
+  final int targetPort;
+  final String confidence;
+  final List<String> reasons;
+  final String? source;
+
+  factory CandidateRuleDto.fromJson(Map<String, Object?> json) {
+    final reasonsJson = json['reasons'];
+    return CandidateRuleDto(
+      type: json['type'] as String? ?? '',
+      protocol: json['protocol'] as String? ?? '',
+      localPort: _asInt(json['local_port']),
+      targetPort: _asInt(json['target_port']),
+      confidence: json['confidence'] as String? ?? 'low',
+      reasons: reasonsJson is List
+          ? reasonsJson.whereType<String>().toList(growable: false)
+          : const [],
+      source: _nullableAsString(json['source']),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'type': type,
+      'protocol': protocol,
+      'local_port': localPort,
+      'target_port': targetPort,
+      'confidence': confidence,
+      'reasons': reasons,
+      if (source != null) 'source': source,
+    };
+  }
+}
+
+class ProfileSuggestionDto {
+  const ProfileSuggestionDto({
+    this.gameName,
+    required this.platform,
+    required this.recommendedMode,
+    required this.confidence,
+    this.warnings = const [],
+    this.candidateRules = const [],
+    this.diagnostics = const {},
+    this.applyRequiresConfirmation = true,
+  });
+
+  final String? gameName;
+  final String platform;
+  final String recommendedMode;
+  final String confidence;
+  final List<String> warnings;
+  final List<CandidateRuleDto> candidateRules;
+  final Map<String, Object?> diagnostics;
+  final bool applyRequiresConfirmation;
+
+  factory ProfileSuggestionDto.fromJson(Map<String, Object?> json) {
+    final warningsJson = json['warnings'];
+    final rulesJson = json['candidate_rules'];
+    final diagJson = json['diagnostics'];
+    return ProfileSuggestionDto(
+      gameName: _nullableAsString(json['game_name']),
+      platform: json['platform'] as String? ?? 'unknown',
+      recommendedMode: json['recommended_mode'] as String? ?? 'not_recommended',
+      confidence: json['confidence'] as String? ?? 'none',
+      warnings: warningsJson is List
+          ? warningsJson.whereType<String>().toList(growable: false)
+          : const [],
+      candidateRules: rulesJson is List
+          ? rulesJson
+                .whereType<Map>()
+                .map((item) => CandidateRuleDto.fromJson(_asObjectMap(item)!))
+                .toList(growable: false)
+          : const [],
+      diagnostics: diagJson is Map ? _asObjectMap(diagJson)! : const {},
+      applyRequiresConfirmation: json['apply_requires_confirmation'] is bool
+          ? json['apply_requires_confirmation'] as bool
+          : true,
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      if (gameName != null) 'game_name': gameName,
+      'platform': platform,
+      'recommended_mode': recommendedMode,
+      'confidence': confidence,
+      'warnings': warnings,
+      'candidate_rules': candidateRules
+          .map((r) => r.toJson())
+          .toList(growable: false),
+      'diagnostics': diagnostics,
+      'apply_requires_confirmation': applyRequiresConfirmation,
+    };
+  }
+}

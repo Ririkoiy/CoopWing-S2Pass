@@ -20,7 +20,6 @@ if ($Help) {
 
 function Assert-RepoRoot {
     $required = @(
-        ".\protocol_lock.md",
         ".\backend\server.py",
         ".\network_core.py"
     )

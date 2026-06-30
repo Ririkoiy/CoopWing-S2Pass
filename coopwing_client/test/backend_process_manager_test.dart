@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/services/backend_process_manager.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/services/backend_process_manager.dart';
 
 void main() {
   test('concurrent ensureBackendRunning shares one startup', () async {

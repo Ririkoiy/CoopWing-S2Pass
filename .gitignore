@@ -9,26 +9,54 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
+!.env.example
+
+# Secrets / certificates
+*.pem
+*.key
+*.pfx
+*.p12
 
 # OS / editor junk
 .DS_Store
 Thumbs.db
+.vscode/
+
+# Agent / private control files
+.claude/
+.gemini/
+.codex/
+AI_CONTEXT.txt
+PROJECT_STATUS.md
+protocol_lock.md
+protocol_lock.txt
+PROTOCOL_LOCK.md
+package_v05_windows.ps1
 
 # Runtime / local config
-diagnostics/
 logs/
+diagnostics/
+reports/
 config/profiles.json
 config/settings.json
 config/servers.json
 
 # Build / release artifacts
-build/
-dist/
 release/
+dist/
+build/
+.uv-cache/
 *.zip
 *.exe
+*.dll
+*.pdb
+*.msix
 
 # Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
 **/.dart_tool/
 **/.flutter-plugins
 **/.flutter-plugins-dependencies
@@ -36,17 +64,12 @@ release/
 **/ios/Flutter/ephemeral/
 **/linux/flutter/ephemeral/
 **/macos/Flutter/ephemeral/
-s2pass_flutter_mock/build/
+coopwing_client/build/
 
-# Antigravity / AI agent artifacts
+# Internal planning/docs not for public source sync
 task.md
 walkthrough.md
 implementation_plan.md
-
-# Internal development notes
-AI_CONTEXT.txt
-PROJECT_STATUS.md
-PROTOCOL_LOCK.md
 QUICKSTART.md
 README.zh-CN.md
 RELEASE_NOTES_v0.1.md
@@ -56,34 +79,17 @@ KNOWN_LIMITATIONS.md
 PACKAGING_PLAN.md
 FLUTTER_PRODUCT_UI_AND_BACKEND_BRIDGE*.md
 modification_log.md
-
-# Internal protocol docs
 protocol.md
-protocol_lock.md
-protocol_lock.txt
-
-# Internal docs and reports
 docs/
-reports/
 packaging/
 
-# Local run scripts
+# Local run scripts / legacy GUI shell
 run_gui.bat
 run_gui.ps1
-
-# Old/internal GUI entry points
 gui_client.py
-gui_adapter_controller.py
 
-# Local package scripts (not for commit)
+# Local package scripts/specs
 package.ps1
 package_v04_windows.ps1
-
-# Build temporary directory
-buildpyinstaller_backend/
-
-# Packaging specs
 coopwing_backend.spec
-
-# Local media / temp
-Ciallo.mp4
+buildpyinstaller_backend/

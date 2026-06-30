@@ -170,6 +170,87 @@ class ProcessPortDetectionError(RuntimeError):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# Snapshot models (v0.6-M1, additive — used only by scan_snapshot())
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dataclasses.dataclass(frozen=True)
+class ProcessInfo:
+    pid: int
+    ppid: Optional[int] = None
+    name: str = ""
+    exe: Optional[str] = None
+    command_line: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pid": self.pid,
+            "ppid": self.ppid,
+            "name": self.name,
+            "exe": self.exe,
+            "command_line": self.command_line,
+        }
+
+
+@dataclasses.dataclass(frozen=True)
+class PortObservation:
+    protocol: str                       # "tcp" | "udp"
+    local_address: str
+    local_port: int
+    remote_address: Optional[str] = None
+    remote_port: Optional[int] = None
+    state: Optional[str] = None
+    pid: Optional[int] = None
+    process_name: Optional[str] = None
+    # "target_game" | "child_process" | "steam_client" | "steam_helper"
+    #   | "system" | "unknown"
+    process_role: str = "unknown"
+    # "high" | "medium" | "low" | "ignored"
+    confidence: str = "low"
+    reasons: list[str] = dataclasses.field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "protocol": self.protocol,
+            "local_address": self.local_address,
+            "local_port": self.local_port,
+            "remote_address": self.remote_address,
+            "remote_port": self.remote_port,
+            "state": self.state,
+            "pid": self.pid,
+            "process_name": self.process_name,
+            "process_role": self.process_role,
+            "confidence": self.confidence,
+            "reasons": list(self.reasons),
+        }
+
+
+@dataclasses.dataclass(frozen=True)
+class ScanSnapshot:
+    stage: str
+    timestamp_ms: int
+    target_pid: Optional[int] = None
+    target_exe: Optional[str] = None
+    detected_platform: Optional[str] = None
+    steam_appid: Optional[str] = None
+    process_tree: list[ProcessInfo] = dataclasses.field(default_factory=list)
+    observations: list[PortObservation] = dataclasses.field(default_factory=list)
+    summary: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage": self.stage,
+            "timestamp_ms": self.timestamp_ms,
+            "target_pid": self.target_pid,
+            "target_exe": self.target_exe,
+            "detected_platform": self.detected_platform,
+            "steam_appid": self.steam_appid,
+            "process_tree": [p.to_dict() for p in self.process_tree],
+            "observations": [o.to_dict() for o in self.observations],
+            "summary": dict(self.summary),
+        }
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # Noise filter keywords
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -202,6 +283,59 @@ def _is_noise_process(name: str) -> bool:
 
 def _is_noise_port(port: int) -> bool:
     return any(lo <= port <= hi for lo, hi in _NOISE_PORT_RANGES)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Snapshot-only classification tables (v0.6-M1, additive)
+#
+# These tables are used exclusively by scan_snapshot() / PortObservation and
+# DO NOT affect the legacy scan() / scan_pid() high/medium/low behavior.
+# ═══════════════════════════════════════════════════════════════════════════
+
+_SUPPORTED_SNAPSHOT_STAGES: tuple[str, ...] = (
+    "before_launch",
+    "after_launch",
+    "main_menu",
+    "multiplayer_menu",
+    "room_created",
+    "room_joined",
+    "in_game",
+    "manual",
+)
+
+# M1: Steam processes are classified by process NAME only.
+# No Steam library parsing, no AppID inference, no steam_detector.py.
+_STEAM_CLIENT_PROCESS_NAMES: tuple[str, ...] = ("steam", "steamservice")
+_STEAM_HELPER_PROCESS_NAMES: tuple[str, ...] = ("steamwebhelper", "gameoverlayui")
+
+_BROWSER_PROCESS_NAMES: tuple[str, ...] = (
+    "chrome", "msedge", "firefox", "brave", "opera", "msedgewebview2",
+)
+
+_SYSTEM_PROCESS_NAMES: tuple[str, ...] = (
+    "svchost", "lsass", "csrss", "smss", "wininit", "services",
+    "winlogon", "system", "idle", "registry", "spoolsv", "dwm",
+    "taskhostw", "sihost", "runtimebroker", "searchindexer",
+)
+
+_IGNORED_TCP_PORTS: tuple[int, ...] = (80, 443)
+_IGNORED_UDP_PORTS: tuple[int, ...] = (53, 123)
+
+
+def _normalize_proc_name(name: Optional[str]) -> str:
+    if not name:
+        return ""
+    normalized = str(name).strip().lower()
+    if normalized.endswith(".exe"):
+        normalized = normalized[:-4]
+    return normalized
+
+
+def _exe_matches(target_exe: Optional[str], process_name: Optional[str]) -> bool:
+    if not target_exe or not process_name:
+        return False
+    base = target_exe.replace("\\", "/").rsplit("/", 1)[-1]
+    return _normalize_proc_name(base) == _normalize_proc_name(process_name)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -313,7 +447,377 @@ class ProcessPortDetector:
         ]
         return ProcessPortScanResult(pid=pid, candidates=candidates)
 
-    # ── PowerShell queries ──────────────────────────────────────────────
+    # ── Snapshot scanning (v0.6-M1, additive) ───────────────────────────
+
+    def scan_snapshot(
+        self,
+        target_pid: Optional[int] = None,
+        target_exe: Optional[str] = None,
+        stage: str = "manual",
+        platform_hint: Optional[str] = None,
+    ) -> ScanSnapshot:
+        """Produce a structured ScanSnapshot of TCP/UDP port observations.
+
+        Additive to the legacy scan() / scan_pid() path.  Reuses the existing
+        PowerShell-first TCP/UDP scanning (with netstat fallback) and adds a
+        process-tree read, role classification, and noise-aware confidence
+        (including the new "ignored" confidence used only on this path).
+        """
+        import time as _time
+
+        if stage not in _SUPPORTED_SNAPSHOT_STAGES:
+            raise ProcessPortDetectionError(
+                "INVALID_STAGE",
+                f"Unsupported stage: {stage!r}",
+            )
+        if target_pid is not None and (type(target_pid) is not int or target_pid <= 0):
+            raise ProcessPortDetectionError(
+                "INVALID_PID",
+                "target_pid must be a positive integer",
+            )
+
+        timestamp_ms = int(_time.time() * 1000)
+
+        total_start = _time.perf_counter()
+        timings_ms: dict[str, int] = {}
+        partial_failures: list[str] = []
+
+        step_start = _time.perf_counter()
+        process_tree, process_tree_error = self._read_process_tree_result(
+            timeout=min(self._timeout, 3.0)
+        )
+        timings_ms["process_tree"] = int(
+            (_time.perf_counter() - step_start) * 1000
+        )
+        if process_tree_error is not None:
+            partial_failures.append(f"process_tree: {process_tree_error}")
+        name_by_pid = {p.pid: p.name for p in process_tree}
+        closure = self._build_target_closure(process_tree, target_pid)
+
+        resolved_target_exe = target_exe
+        if resolved_target_exe is None and target_pid is not None:
+            for proc in process_tree:
+                if proc.pid == target_pid:
+                    resolved_target_exe = proc.exe or proc.name or None
+                    break
+
+        pid_filter = target_pid if target_pid is not None and len(closure) <= 1 else None
+
+        step_start = _time.perf_counter()
+        try:
+            tcp_rows = self._fetch_tcp(pid_filter)
+        except Exception as exc:
+            tcp_rows = []
+            partial_failures.append(f"tcp: {str(exc)[:200]}")
+        timings_ms["tcp_fetch"] = int((_time.perf_counter() - step_start) * 1000)
+
+        step_start = _time.perf_counter()
+        try:
+            udp_rows = self._fetch_udp(pid_filter)
+        except Exception as exc:
+            udp_rows = []
+            partial_failures.append(f"udp: {str(exc)[:200]}")
+        timings_ms["udp_fetch"] = int((_time.perf_counter() - step_start) * 1000)
+
+        if target_pid is not None:
+            tcp_rows = self._filter_rows_to_pids(tcp_rows, closure)
+            udp_rows = self._filter_rows_to_pids(udp_rows, closure)
+
+        observations: list[PortObservation] = []
+        step_start = _time.perf_counter()
+        for row in tcp_rows:
+            try:
+                observations.append(
+                    self._build_observation(
+                        row, "tcp", target_pid, resolved_target_exe, closure, name_by_pid
+                    )
+                )
+            except Exception:
+                continue
+        for row in udp_rows:
+            try:
+                observations.append(
+                    self._build_observation(
+                        row, "udp", target_pid, resolved_target_exe, closure, name_by_pid
+                    )
+                )
+            except Exception:
+                continue
+        timings_ms["observation_build"] = int(
+            (_time.perf_counter() - step_start) * 1000
+        )
+
+        detected_platform = self._detect_platform(
+            platform_hint, process_tree, observations
+        )
+        summary = self._build_snapshot_summary(observations)
+        timings_ms["total"] = int((_time.perf_counter() - total_start) * 1000)
+        summary["timings_ms"] = timings_ms
+        summary["target_pid_fast_path"] = target_pid is not None
+        if partial_failures:
+            summary["partial_failures"] = partial_failures
+
+        return ScanSnapshot(
+            stage=stage,
+            timestamp_ms=timestamp_ms,
+            target_pid=target_pid,
+            target_exe=resolved_target_exe,
+            detected_platform=detected_platform,
+            steam_appid=None,  # M1: never inferred
+            process_tree=process_tree,
+            observations=observations,
+            summary=summary,
+        )
+
+    def _read_process_tree(self) -> list[ProcessInfo]:
+        tree, _error = self._read_process_tree_result()
+        return tree
+
+    def _read_process_tree_result(
+        self,
+        timeout: Optional[float] = None,
+    ) -> tuple[list[ProcessInfo], Optional[str]]:
+        """Read the process tree via CIM (Win32_Process).
+
+        Tolerant of single-object JSON, array JSON, empty output, and command
+        failure.  On any failure, returns an empty list and lets scanning
+        continue (no hard fail).
+        """
+        script = (
+            "Get-CimInstance Win32_Process "
+            "| Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine "
+            "| ConvertTo-Json"
+        )
+        try:
+            rows = self._run_ps(script, "Win32_Process", timeout=timeout)
+        except Exception as exc:
+            return [], str(exc)[:200]
+
+        tree: list[ProcessInfo] = []
+        for row in rows:
+            try:
+                pid_raw = row.get("ProcessId")
+                if pid_raw is None:
+                    continue
+                pid = int(pid_raw)
+                ppid_raw = row.get("ParentProcessId")
+                ppid = int(ppid_raw) if ppid_raw is not None else None
+                name = str(row.get("Name") or "")
+                exe = row.get("ExecutablePath")
+                exe = str(exe) if exe else None
+                command_line = row.get("CommandLine")
+                command_line = str(command_line) if command_line else None
+            except (TypeError, ValueError):
+                continue
+            tree.append(
+                ProcessInfo(
+                    pid=pid,
+                    ppid=ppid,
+                    name=name,
+                    exe=exe,
+                    command_line=command_line,
+                )
+            )
+        return tree, None
+
+    @staticmethod
+    def _filter_rows_to_pids(
+        rows: list[dict[str, Any]],
+        allowed_pids: set[int],
+    ) -> list[dict[str, Any]]:
+        if not allowed_pids:
+            return rows
+        filtered: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                pid = int(row.get("process_id"))
+            except (TypeError, ValueError):
+                continue
+            if pid in allowed_pids:
+                filtered.append(row)
+        return filtered
+
+    @staticmethod
+    def _build_target_closure(
+        process_tree: list[ProcessInfo],
+        target_pid: Optional[int],
+    ) -> set[int]:
+        """Return {target_pid} plus all descendant pids from the process tree."""
+        if target_pid is None:
+            return set()
+        children: dict[int, list[int]] = {}
+        for proc in process_tree:
+            if proc.ppid is not None:
+                children.setdefault(proc.ppid, []).append(proc.pid)
+        closure = {target_pid}
+        stack = [target_pid]
+        while stack:
+            current = stack.pop()
+            for child in children.get(current, []):
+                if child not in closure:
+                    closure.add(child)
+                    stack.append(child)
+        return closure
+
+    def _classify_role(
+        self,
+        pid: Optional[int],
+        process_name: Optional[str],
+        target_pid: Optional[int],
+        target_exe: Optional[str],
+        closure: set[int],
+    ) -> tuple[str, str]:
+        normalized = _normalize_proc_name(process_name)
+
+        if target_pid is not None and pid == target_pid:
+            return "target_game", "owning pid matches target_pid"
+        if _exe_matches(target_exe, process_name):
+            return "target_game", f"process name matches target_exe {target_exe!r}"
+        if pid is not None and pid in closure and pid != target_pid:
+            return "child_process", "process is a descendant of the target process"
+        if normalized in _STEAM_HELPER_PROCESS_NAMES:
+            return "steam_helper", f"{process_name} is a Steam helper process"
+        if normalized in _STEAM_CLIENT_PROCESS_NAMES:
+            return "steam_client", f"{process_name} is a Steam client process"
+        if normalized in _SYSTEM_PROCESS_NAMES:
+            return "system", f"{process_name} is a known system process"
+        if pid is None:
+            return "system", "no owning process (system-like)"
+        return "unknown", "unclassified process"
+
+    @staticmethod
+    def _ignored_reason(
+        protocol: str,
+        local_port: int,
+        remote_port: Optional[int],
+        process_name: Optional[str],
+        role: str,
+    ) -> Optional[str]:
+        normalized = _normalize_proc_name(process_name)
+        if protocol == "tcp" and local_port in _IGNORED_TCP_PORTS:
+            return f"ignored: well-known web port {local_port}"
+        if protocol == "tcp" and remote_port in _IGNORED_TCP_PORTS:
+            return f"ignored: connection to web port {remote_port}"
+        if protocol == "udp" and local_port in _IGNORED_UDP_PORTS:
+            return f"ignored: well-known service port {local_port}"
+        if normalized in _BROWSER_PROCESS_NAMES:
+            return f"ignored: browser process {process_name}"
+        if "discord" in normalized:
+            return "ignored: Discord process"
+        if role == "steam_helper":
+            return "ignored: Steam web/helper HTTPS noise"
+        if role == "system":
+            return f"ignored: system/unrelated process {process_name}"
+        return None
+
+    def _build_observation(
+        self,
+        row: dict[str, Any],
+        protocol: str,
+        target_pid: Optional[int],
+        target_exe: Optional[str],
+        closure: set[int],
+        name_by_pid: dict[int, str],
+    ) -> PortObservation:
+        local_address = str(row.get("local_address") or "")
+        local_port = int(row.get("local_port") or 0)
+
+        pid_raw = row.get("process_id")
+        pid = int(pid_raw) if pid_raw is not None else None
+
+        process_name = row.get("process_name")
+        if not process_name and pid is not None:
+            process_name = name_by_pid.get(pid)
+        process_name = str(process_name) if process_name else None
+
+        if protocol == "tcp":
+            remote_address = (
+                str(row.get("remote_address")) if row.get("remote_address") else None
+            )
+            remote_port = (
+                int(row["remote_port"]) if row.get("remote_port") is not None else None
+            )
+            state = str(row.get("state")) if row.get("state") else None
+        else:
+            remote_address = None
+            remote_port = None
+            state = None
+
+        role, role_reason = self._classify_role(
+            pid, process_name, target_pid, target_exe, closure
+        )
+        reasons = [role_reason]
+
+        ignored = self._ignored_reason(
+            protocol, local_port, remote_port, process_name, role
+        )
+        if ignored is not None:
+            confidence = "ignored"
+            reasons.append(ignored)
+        else:
+            confidence = {
+                "target_game": "high",
+                "child_process": "medium",
+            }.get(role, "low")
+            if state:
+                reasons.append(f"{protocol.upper()} {state} on {local_address}:{local_port}")
+            else:
+                reasons.append(f"{protocol.upper()} bound {local_address}:{local_port}")
+
+        return PortObservation(
+            protocol=protocol,
+            local_address=local_address,
+            local_port=local_port,
+            remote_address=remote_address,
+            remote_port=remote_port,
+            state=state,
+            pid=pid,
+            process_name=process_name,
+            process_role=role,
+            confidence=confidence,
+            reasons=reasons,
+        )
+
+    @staticmethod
+    def _detect_platform(
+        platform_hint: Optional[str],
+        process_tree: list[ProcessInfo],
+        observations: list[PortObservation],
+    ) -> Optional[str]:
+        if platform_hint and platform_hint.strip().lower() == "steam":
+            return "steam"
+        steam_names = set(_STEAM_CLIENT_PROCESS_NAMES) | set(_STEAM_HELPER_PROCESS_NAMES)
+        for proc in process_tree:
+            if _normalize_proc_name(proc.name) in steam_names:
+                return "steam"
+        for observation in observations:
+            if observation.process_role in ("steam_client", "steam_helper"):
+                return "steam"
+        return "unknown"
+
+    @staticmethod
+    def _build_snapshot_summary(
+        observations: list[PortObservation],
+    ) -> dict[str, Any]:
+        counts_by_protocol: dict[str, int] = {}
+        counts_by_confidence: dict[str, int] = {}
+        counts_by_role: dict[str, int] = {}
+        for observation in observations:
+            counts_by_protocol[observation.protocol] = (
+                counts_by_protocol.get(observation.protocol, 0) + 1
+            )
+            counts_by_confidence[observation.confidence] = (
+                counts_by_confidence.get(observation.confidence, 0) + 1
+            )
+            counts_by_role[observation.process_role] = (
+                counts_by_role.get(observation.process_role, 0) + 1
+            )
+        return {
+            "total_observations": len(observations),
+            "counts_by_protocol": counts_by_protocol,
+            "counts_by_confidence": counts_by_confidence,
+            "counts_by_role": counts_by_role,
+        }
 
     def _lookup_process_name(self, pid: int) -> str:
         script = (
@@ -468,11 +972,16 @@ class ProcessPortDetector:
         address = address.strip("[]")
         return address, int(port_text)
 
-    def _run_ps(self, script: str, keyword: str) -> list[dict[str, Any]]:
+    def _run_ps(
+        self,
+        script: str,
+        keyword: str,
+        timeout: Optional[float] = None,
+    ) -> list[dict[str, Any]]:
         result = self._runner.run(
             ["powershell", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-Command", script],
-            timeout=self._timeout,
+            timeout=timeout if timeout is not None else self._timeout,
         )
         if result.returncode != 0:
             raise RuntimeError(

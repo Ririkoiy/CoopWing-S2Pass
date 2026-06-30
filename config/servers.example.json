@@ -1,9 +1,9 @@
 [
   {
-    "server_id": "ririko_vps",
-    "display_name": "Default VPS",
-    "host": "120.27.210.184",
-    "description": "Default Preview relay/signaling server",
+    "server_id": "default_relay",
+    "display_name": "Default relay placeholder",
+    "host": "relay.example.invalid",
+    "description": "Replace this placeholder with your own relay/signaling server",
     "enabled": true
   }
 ]

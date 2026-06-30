@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 Unit tests and static boundary tests for S2Pass network_core.py.
@@ -52,7 +52,7 @@ class TestRelayIpFallback(unittest.TestCase):
             ("127.0.0.1", fallback_host, True),
             ("127.1.2.3", fallback_host, True),
             ("192.168.1.10", "192.168.1.10", False),
-            ("120.27.210.184", "120.27.210.184", False),
+            ("203.0.113.10", "203.0.113.10", False),
             ("example.com", "example.com", False),
         ]
 
@@ -376,7 +376,7 @@ class TestV2EventMapping(unittest.TestCase):
         asyncio.run(self.core._handle_tcp_message("RELAY_ENABLED", {
             "room_id": "ABC123",
             "relay_token": "rtk_abcdef0123456789",
-            "relay_ip": "120.27.210.184",
+            "relay_ip": "203.0.113.10",
             "relay_port": 9001,
         }))
 
@@ -384,9 +384,9 @@ class TestV2EventMapping(unittest.TestCase):
         event = self.events[0]
         self.assertEqual(event.data["player_id"], "p_bbbbbbbbbbbb")
         self.assertEqual(event.data["relay_token"], "rtk_abcdef0123456789")
-        self.assertEqual(event.data["relay_ip"], "120.27.210.184")
+        self.assertEqual(event.data["relay_ip"], "203.0.113.10")
         self.assertEqual(event.data["relay_port"], 9001)
-        self.assertEqual(event.data["relay_target_host"], "120.27.210.184")
+        self.assertEqual(event.data["relay_target_host"], "203.0.113.10")
         self.assertEqual(event.data["relay_target_port"], 9001)
 
     def test_v2_room_updated_identical_consecutive_update_is_deduplicated(self):
@@ -632,7 +632,7 @@ class TestPayloadAPI(unittest.TestCase):
         core = S2PassClientCore(config)
         core.player_id = "p_111111111111"
         core.relay_token = "rtk_abcdef0123456789"
-        core._relay_target_host = "120.27.210.184"
+        core._relay_target_host = "203.0.113.10"
         core._relay_target_port = 9001
 
         mock_transport = MockUDPTransport()
@@ -643,7 +643,7 @@ class TestPayloadAPI(unittest.TestCase):
 
         self.assertEqual(len(mock_transport.sent_packets), 1)
         sent_packet, sent_addr = mock_transport.sent_packets[0]
-        self.assertEqual(sent_addr, ("120.27.210.184", 9001))
+        self.assertEqual(sent_addr, ("203.0.113.10", 9001))
 
         # Verify packet format: b"RELAY\n" + json_header + b"\n" + raw_payload
         prefix = b"RELAY\n"
@@ -724,7 +724,7 @@ class TestPayloadAPI(unittest.TestCase):
         core = S2PassClientCore(config)
         core.player_id = "p_111111111111"
         core.relay_token = "rtk_abcdef0123456789"
-        core._relay_target_host = "120.27.210.184"
+        core._relay_target_host = "203.0.113.10"
         core._relay_target_port = 9001
 
         mock_transport = MockUDPTransport()
@@ -738,7 +738,7 @@ class TestPayloadAPI(unittest.TestCase):
         self.assertEqual(len(mock_transport.sent_packets), 1)
 
         sent_packet, sent_addr = mock_transport.sent_packets[0]
-        self.assertEqual(sent_addr, ("120.27.210.184", 9001))
+        self.assertEqual(sent_addr, ("203.0.113.10", 9001))
 
         # Verify prefix and inner payload
         prefix = b"RELAY\n"

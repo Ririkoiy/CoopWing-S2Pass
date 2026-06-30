@@ -1,227 +1,93 @@
 # Co-opWinG
 
-🌐 Language: 简体中文 | [English](#english)
+Language: 简体中文 | [English](#english)
 
-[使用说明](USAGE.zh-CN.md)
-
----
+[English Usage](USAGE.md) | [中文使用说明](USAGE.zh-CN.md)
 
 ## 简体中文
 
-**Co-opWinG** 是一个轻量级、无驱动、面向 Windows 的联机网络辅助工具。
+**Co-opWinG v0.6 Preview** 是一个面向 Windows 预览测试的联机网络辅助工具。它通过本地后端、房间连接、通用 UDP/TCP 转发、TCP+UDP Bundle、LAN discovery 和 relay fallback 诊断，帮助测试部分合作游戏或旧游戏的连接场景。
 
-它主要用于帮助部分合作游戏、旧游戏、点对点联机场景改善连接问题，例如 NAT 限制、校园网、CGNAT、P2P 打洞失败、入站 UDP 受限等情况。
-
-Co-opWinG 不安装虚拟网卡，不安装系统驱动，不深度修改系统网络环境。它通过本地适配器、房间连接、UDP/TCP 转发和中继回退来辅助联机。
-
-> 项目状态：**Preview / 实验性**
->
-> 当前版本主要用于朋友测试、真实游戏测试和技术反馈，不建议作为稳定生产工具使用。
-
----
-
-## 名字说明
-
-Co-opWinG 可以理解为：
-
-## 合翼卫
-
-“Co-op” 对应合作联机，“Wing” 有“翼”的含义。
-
-*合翼卫？卫什么啊？何意味啊？*
-
----
+它不是稳定版产品。兼容性取决于游戏网络模型、端口行为、NAT/防火墙、VPS 质量和用户确认的配置。
 
 ## 当前功能
 
-* Windows 预览版桌面 UI
-* 本地后端进程管理
-* 创建房间 / 加入房间
-* **Bundle 模式**（TCP + UDP + LAN 发现助手，默认）
-* **UDP Raw Bridge**（UDP gameplay 流量路径）
-* **TCP Relay**（TCP gameplay 流量路径）
-* **LAN Discovery Helper**（房间发现辅助，基于 UDP broadcast）
-* UDP Only / TCP Only 模式
-* 自动 PID 端口检测
-* Secondary IP bind 支持
-* TCP Relay 可靠帧层：
+- Windows preview desktop UI，产品显示名为 **Co-opWinG**。
+- 本地 Python 后端进程管理，Flutter UI 只通过本地 HTTP 与后端交互。
+- Create room / join room flow。
+- Generic UDP forwarding。
+- Generic TCP forwarding。
+- TCP+UDP Bundle support，默认组合 TCP、UDP 和尽力而为的 UDP broadcast/LAN discovery 转发。
+- LAN discovery，用于发现附近 Co-opWinG 实例；不保证游戏内 LAN 房间自动出现。
+- Relay fallback / relay diagnostics，用于观察 relay 路径、计数器和状态；用户界面不暴露 `relay_token`。
+- Advanced Windows Secondary IP support：仅在 Advanced settings 中手动启用，默认不自动修改网卡；这是实验性、有风险的功能。
+- Process Port Detection：用户先启动游戏并确认 “Game is running”，再打开/加入房间并确认 “Room is open”；Co-opWinG 比较两次本地端口扫描并给出候选端口，候选必须由用户确认和测试。
+- Running local game detection 和 Steam-aware 本地 metadata/profile hints。Steam 支持仅基于本机进程、文件和 profile 提示，不调用 Steam Web API，不登录账户。
 
-  * 序号
-  * ACK
-  * 重传
-  * 乱序重排
-  * 重复包抑制
-  * 半关闭处理
-* Joiner → VPS → Creator relay 链路诊断
-* 后端健康状态与会话状态展示
-* 示例配置文件
+## 明确边界
 
-代码中部分内部网络核心仍然使用 **S2Pass** 命名。
-**Co-opWinG** 是产品对外展示名，**S2Pass** 是内部协议和核心模块名。
+Co-opWinG 不是 VPN，不安装虚拟网卡，不安装系统驱动，不注入游戏，不承诺通用兼容性。
 
----
+Co-opWinG 不绕过 DRM、反作弊、Steam 认证或任何游戏平台保护。Steam/game port detection 只是本地观察和 profile suggestion；端口建议是候选，不是保证。
 
-## 这不是什么
+Secondary IP 不是自动功能，也不适合每个网络环境。只有在用户进入 Advanced 设置、阅读风险提示并确认后，才会执行相关操作。
 
-Co-opWinG **不是**：
-
-* VPN
-* 虚拟局域网网卡
-* 系统级隧道驱动
-* 万能一键联机修复工具
-* 商业中继服务
-
-本项目不包含、不分发第三方游戏文件、破解工具、DRM 绕过工具或任何专有游戏资产。
-
----
-
-## 预览版限制
-
-当前版本仍然是实验性的：
-
-* 并非所有游戏都支持。
-* 仍可能需要手动配置端口。
-* 高延迟、丢包或低带宽 VPS 可能影响稳定性。
-* Minecraft 等 TCP 流量较大的游戏可能需要提高 VPS relay 带宽参数。
-* 暂不支持游戏专用 Adapter。
-* Windows Defender 可能因未签名预览版程序弹出警告。
-
----
-
-## 基本使用方式
-
-典型流程：
+## 基本流程
 
 1. 启动 Co-opWinG。
-2. 等待后端健康状态变为可用。
-3. 创建或加入房间。
-4. 配置目标游戏端口。
-5. 启动游戏并连接 Co-opWinG 显示的本地地址。
-6. 如果失败，查看日志、流量状态和 relay 诊断信息。
+2. 等待本地后端健康状态变为可用。
+3. 在 Room Connection 中创建或加入房间。
+4. 选择 Bundle、UDP Only 或 TCP Only。
+5. 如果不知道端口，可在 My Games 中使用两步端口检测流程生成候选。
+6. 用户确认候选端口后再测试游戏连接。
+7. 如连接失败，查看 logs、adapter counters、relay diagnostics 和 LAN discovery 状态。
 
-详细说明见：[使用说明](USAGE.zh-CN.md)。
+详细步骤见 [中文使用说明](USAGE.zh-CN.md)。
 
----
+## 自建 relay/signaling 节点
 
-## 自建服务器 / 中继节点
-
-你可以在一台拥有公网 IP 的 VPS 上运行 `server.py`。
-
-需要开放：
+可以在拥有公网地址的服务器上运行 `server.py`。需要开放：
 
 ```text
 TCP 9000
 UDP 9001
 ```
 
-基础启动方式：
+示例：
 
 ```powershell
-uv run python server.py --advertise-host <你的服务器公网 IP>
+python server.py --advertise-host <your-public-host>
 ```
 
-例如：
-
-```powershell
-uv run python server.py --advertise-host 1.2.3.4
-```
-
-其中：
-
-* `9000/TCP` 用于信令连接
-* `9001/UDP` 用于 UDP 注册与中继流量
-* `--advertise-host` 应填写客户端能够访问到的公网 IP 或域名
-
-如果测试 TCP Relay 或 Minecraft-like 流量，可能需要提高 relay 带宽参数：
-
-```powershell
-uv run python server.py --advertise-host <你的服务器公网 IP> --relay-bytes-per-second 1048576 --relay-burst-bytes 4194304
-```
-
-如果仍然出现 relay bandwidth exceeded，可以继续提高：
-
-```powershell
-uv run python server.py --advertise-host <你的服务器公网 IP> --relay-bytes-per-second 2097152 --relay-burst-bytes 8388608
-```
-
-请同时检查：
-
-* 系统防火墙
-* 云服务器安全组
-* 入站 TCP 9000
-* 入站 UDP 9001
-* VPS 带宽与流量限制
-
----
-
-## 开发环境
-
-推荐环境：
-
-* Windows 10 / Windows 11
-* Python 3.10+
-* Flutter SDK，启用 Windows desktop 支持
-* Git
-* PowerShell
-
-### Python 测试
-
-```powershell
-python -m unittest discover tests
-```
-
-### Flutter 测试
-
-```powershell
-cd coopwing_client
-flutter test
-```
-
-### Flutter Windows 构建
-
-```powershell
-cd coopwing_client
-flutter build windows
-```
-
----
+公开仓库只提供占位配置；请在本地 `config/servers.json` 中填写自己的服务器地址。
 
 ## 仓库结构
 
 ```text
-adapters/             Adapter 基础与本地桥接 / relay adapter
-backend/              后端 API、会话管理、适配器管理
-coopwing_client/      Flutter Windows 客户端
-config/               示例配置文件
-tests/                Python unittest 测试
-tools/                smoke test 与诊断工具
-server.py             S2Pass 信令 / 中继服务器
-network_core.py       内部 S2Pass 客户端核心
+adapters/             通用转发 adapter 和 transport helpers
+backend/              本地 HTTP 后端、会话、扫描、LAN discovery、Secondary IP helpers
+config/               仅包含占位示例配置
+coopwing_client/      Flutter Windows preview client
+tests/                Python unittest suite
+tools/                smoke tests and diagnostics
+server.py             S2Pass signaling / relay server
+network_core.py       Internal S2Pass client core
 ```
 
----
+内部协议/Core 仍使用 **S2Pass** 命名；**Co-opWinG** 是对外产品名。
 
-## 许可证
+## 开发验证
 
-本项目使用 **GNU General Public License v3.0 only** 许可证。
-
-SPDX 标识：
-
-```text
-GPL-3.0-only
+```powershell
+python -m unittest discover -s tests
+cd coopwing_client
+flutter analyze
+flutter test
 ```
 
-详情见 `LICENSE` 文件。
+## License
 
----
-
-## 免责声明
-
-Co-opWinG 是一个用于学习、测试和合法多人游戏连接排障的实验性网络工具。
-
-使用者需要自行承担使用责任。请勿使用本项目违反游戏服务条款、绕过 DRM、攻击网络、干扰其他用户，或访问你不拥有、无权测试的系统。
-
-本项目不保证兼容任何特定游戏或网络环境。
+This project is licensed under **GNU General Public License v3.0 only** (`GPL-3.0-only`). See [LICENSE](LICENSE).
 
 ---
 
@@ -229,213 +95,85 @@ Co-opWinG 是一个用于学习、测试和合法多人游戏连接排障的实�
 
 # Co-opWinG
 
-🌐 Language: [简体中文](#简体中文) | English
+**Co-opWinG v0.6 Preview** is a Windows preview networking helper for co-op and older multiplayer game testing. It uses a local backend, room create/join flows, generic UDP/TCP forwarding, TCP+UDP Bundle mode, LAN discovery, and relay fallback diagnostics to help test connectivity cases.
 
-[Usage Guide](USAGE.md)
-
----
-
-## English
-
-**Co-opWinG** is a lightweight, driver-free Windows networking helper for co-op and older multiplayer games.
-
-It is designed for situations where direct peer-to-peer connections fail because of NAT, campus networks, CGNAT, router restrictions, blocked inbound UDP, or unstable game networking behavior.
-
-Co-opWinG does not install virtual network adapters, system drivers, or deeply modify the system network environment. It uses local adapters, room connections, UDP/TCP forwarding, and relay fallback to help multiplayer connectivity.
-
-> Project status: **Preview / experimental**
->
-> This build is intended for friend testing, real-game testing, and technical feedback. It is not recommended as a stable production tool.
-
----
+This is still preview software. Compatibility depends on the game networking model, observed ports, NAT/firewall behavior, relay quality, and user-confirmed configuration.
 
 ## Current Features
 
-* Windows preview desktop UI
-* Local backend process management
-* Room creation / joining
-* **Bundle mode** (TCP + UDP + LAN discovery helper, default)
-* **UDP Raw Bridge** (UDP gameplay path)
-* **TCP Relay** (TCP gameplay path)
-* **LAN Discovery Helper** (room discovery helper based on UDP broadcast)
-* UDP Only / TCP Only modes
-* Automatic PID port detection
-* Secondary IP bind support
-* Reliable framing for TCP Relay:
+- Windows preview desktop UI with **Co-opWinG** as the product-facing display name.
+- Local Python backend process management; the Flutter UI talks to the backend over local HTTP only.
+- Create room / join room flow.
+- Generic UDP forwarding.
+- Generic TCP forwarding.
+- TCP+UDP Bundle support, combining TCP, UDP, and best-effort UDP broadcast/LAN discovery forwarding.
+- LAN discovery for nearby Co-opWinG instances; it does not guarantee in-game LAN rooms will appear.
+- Relay fallback / relay diagnostics for relay path status and counters; raw `relay_token` values are not shown in the UI.
+- Advanced Windows Secondary IP support: optional, manual-only, under Advanced settings, experimental, and risk-bearing. It does not modify NICs automatically by default.
+- Process Port Detection: the user starts a game and confirms “Game is running”, then opens/joins a room and confirms “Room is open”; Co-opWinG compares the two local scans and offers candidate ports for user confirmation/testing.
+- Running local game detection and Steam-aware local metadata/profile hints. Steam support is local observation only: no Steam login, no Steam Web API, and no platform bypass.
 
-  * sequence numbers
-  * ACK
-  * retransmission
-  * reordering
-  * duplicate suppression
-  * half-close handling
-* Joiner → VPS → Creator relay-path diagnostics
-* Backend health and session status display
-* Example configuration files
+## Boundaries
 
-Some internal networking code still uses the **S2Pass** name.
-**Co-opWinG** is the product-facing name, while **S2Pass** remains the internal protocol/core name.
+Co-opWinG is not a VPN, does not install a virtual network adapter, does not install a system driver, does not inject into games, and does not promise universal compatibility.
 
----
+It does not bypass DRM, anti-cheat, Steam authentication, or game platform protections. Steam/game port detection is local observation and profile suggestion only. Port suggestions are candidates, not guarantees.
 
-## What This Is Not
+Secondary IP is not automatic and must not be treated as safe for every network. Use it only after reviewing the Advanced settings warnings.
 
-Co-opWinG is **not**:
-
-* a VPN
-* a virtual LAN adapter
-* a system-level tunnel driver
-* a universal one-click multiplayer fixer
-* a commercial relay service
-
-This project does not include or distribute third-party game files, cracks, DRM bypass tools, or proprietary game assets.
-
----
-
-## Preview Limitations
-
-This preview build is experimental:
-
-* Not all games are supported.
-* Manual port configuration may still be required.
-* High latency, packet loss, or low-bandwidth VPS nodes may affect stability.
-* TCP-heavy games such as Minecraft may require higher VPS relay bandwidth settings.
-* No game-specific adapters yet.
-* Windows Defender may warn because this preview build is unsigned.
-
----
-
-## Basic Usage
-
-Typical flow:
+## Basic Flow
 
 1. Start Co-opWinG.
-2. Wait for backend health to become ready.
-3. Create or join a room.
-4. Configure the target game port.
-5. Start the game and connect to the local address shown by Co-opWinG.
-6. If something fails, check logs, traffic counters, and relay diagnostics.
+2. Wait for the local backend health state to become ready.
+3. Create or join a room from Room Connection.
+4. Choose Bundle, UDP Only, or TCP Only.
+5. If the game port is unknown, use the two-step Process Port Detection flow in My Games.
+6. Confirm and test any candidate ports before relying on them.
+7. If connection fails, inspect logs, adapter counters, relay diagnostics, and LAN discovery state.
 
-For detailed instructions, see [Usage Guide](USAGE.md).
+See [USAGE.md](USAGE.md) for details.
 
----
+## Self-hosting
 
-## Self-hosting / Relay Node
-
-You can run `server.py` on a VPS with a public IP address.
-
-Required ports:
+Run `server.py` on a host reachable by both players and open:
 
 ```text
 TCP 9000
 UDP 9001
 ```
 
-Basic startup command:
-
-```powershell
-uv run python server.py --advertise-host <your public server IP>
-```
-
 Example:
 
 ```powershell
-uv run python server.py --advertise-host 1.2.3.4
+python server.py --advertise-host <your-public-host>
 ```
 
-Where:
+The public repository ships placeholder config only. Put your own relay/signaling host in local `config/servers.json`.
 
-* `9000/TCP` is used for signaling
-* `9001/UDP` is used for UDP registration and relay traffic
-* `--advertise-host` should be a public IP or domain reachable by clients
-
-For TCP Relay or Minecraft-like traffic, you may need higher relay bandwidth settings:
-
-```powershell
-uv run python server.py --advertise-host <your public server IP> --relay-bytes-per-second 1048576 --relay-burst-bytes 4194304
-```
-
-If relay bandwidth exceeded warnings still appear, try:
-
-```powershell
-uv run python server.py --advertise-host <your public server IP> --relay-bytes-per-second 2097152 --relay-burst-bytes 8388608
-```
-
-Also check:
-
-* system firewall
-* cloud security group rules
-* inbound TCP 9000
-* inbound UDP 9001
-* VPS bandwidth and traffic limits
-
----
-
-## Development Setup
-
-Recommended environment:
-
-* Windows 10 / Windows 11
-* Python 3.10+
-* Flutter SDK with Windows desktop support
-* Git
-* PowerShell
-
-### Python Tests
-
-```powershell
-python -m unittest discover tests
-```
-
-### Flutter Tests
-
-```powershell
-cd coopwing_client
-flutter test
-```
-
-### Flutter Windows Build
-
-```powershell
-cd coopwing_client
-flutter build windows
-```
-
----
-
-## Repository Structure
+## Repository Layout
 
 ```text
-adapters/             Adapter foundation and local bridge / relay adapters
-backend/              Backend API, session manager, adapter manager
-coopwing_client/      Flutter Windows client
-config/               Example configuration files
+adapters/             Generic forwarding adapters and transport helpers
+backend/              Local HTTP backend, sessions, scanning, LAN discovery, Secondary IP helpers
+config/               Placeholder example configuration only
+coopwing_client/      Flutter Windows preview client
 tests/                Python unittest suite
 tools/                Smoke tests and diagnostics
 server.py             S2Pass signaling / relay server
 network_core.py       Internal S2Pass client core
 ```
 
----
+Some internal protocol/core names intentionally remain **S2Pass**. **Co-opWinG** is the public product name.
+
+## Development Checks
+
+```powershell
+python -m unittest discover -s tests
+cd coopwing_client
+flutter analyze
+flutter test
+```
 
 ## License
 
-This project is licensed under the **GNU General Public License v3.0 only**.
-
-SPDX identifier:
-
-```text
-GPL-3.0-only
-```
-
-See the `LICENSE` file for details.
-
----
-
-## Disclaimer
-
-Co-opWinG is an experimental networking tool for learning, testing, and legitimate multiplayer connectivity troubleshooting.
-
-You are responsible for how you use it. Do not use this project to violate game terms of service, bypass DRM, attack networks, interfere with other users, or access systems you do not own or have permission to test.
-
-This project does not guarantee compatibility with any specific game or network environment.
+This project is licensed under **GNU General Public License v3.0 only** (`GPL-3.0-only`). See [LICENSE](LICENSE).

@@ -44,7 +44,7 @@ class SettingsStore:
 
         # Hard fallback default settings dict
         self._settings = {
-            "default_server_id": "ririko_vps",
+            "default_server_id": "default_relay",
             "backend_api_port": 21520,
             "log_level": "INFO",
             "developer_mode": False,

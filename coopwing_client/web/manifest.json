@@ -1,6 +1,6 @@
 {
-    "name": "s2pass_flutter_mock",
-    "short_name": "s2pass_flutter_mock",
+    "name": "coopwing_client",
+    "short_name": "coopwing_client",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

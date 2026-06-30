@@ -48,7 +48,7 @@ class BackendHealth {
     return switch (status) {
       BackendConnectionStatus.idle => 'Idle',
       BackendConnectionStatus.starting => 'Starting',
-      BackendConnectionStatus.connected => 'Mock Connected',
+      BackendConnectionStatus.connected => 'Local Backend Connected',
       BackendConnectionStatus.reconnecting => 'Reconnecting',
       BackendConnectionStatus.relayFallback => 'Relay Fallback',
       BackendConnectionStatus.disconnected => 'Disconnected',

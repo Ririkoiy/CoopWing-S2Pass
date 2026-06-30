@@ -44,11 +44,10 @@ function Invoke-Preflight {
 
 function Assert-RepoRoot {
     $required = @(
-        ".\protocol_lock.md",
         ".\backend\server.py",
         ".\backend\session_manager.py",
         ".\network_core.py",
-        ".\s2pass_flutter_mock"
+        ".\coopwing_client"
     )
     foreach ($path in $required) {
         if (-not (Test-Path -LiteralPath $path)) {
@@ -308,7 +307,7 @@ try {
     Write-Host "Backend health mode: $($health.mode)"
     Write-Host ""
     Write-Host "Flutter launch command:"
-    Write-Host "  cd .\s2pass_flutter_mock"
+    Write-Host "  cd .\coopwing_client"
     Write-Host "  flutter run -d windows"
     Write-Host ""
     Write-Host "Stop command:"

@@ -56,13 +56,12 @@ function Add-Pass {
 
 function Test-RepoRoot {
     $required = @(
-        ".\protocol_lock.md",
         ".\server.py",
         ".\network_core.py",
         ".\backend\server.py",
         ".\backend\session_manager.py",
         ".\backend\core_session_runner.py",
-        ".\s2pass_flutter_mock"
+        ".\coopwing_client"
     )
 
     $missing = @()
@@ -223,8 +222,8 @@ function Test-Flutter {
         return
     }
 
-    if (-not (Test-Path -LiteralPath ".\s2pass_flutter_mock")) {
-        Add-Failure "Flutter project directory s2pass_flutter_mock was not found. Run this script from the S2Pass repository root."
+    if (-not (Test-Path -LiteralPath ".\coopwing_client")) {
+        Add-Failure "Flutter project directory coopwing_client was not found. Run this script from the S2Pass repository root."
         return
     }
 
@@ -280,8 +279,8 @@ function Test-GitGeneratedStaging {
 
         $generated = @()
         foreach ($path in $staged) {
-            if ($path -match '^s2pass_flutter_mock/(build|\.dart_tool|android|ios|linux|macos|web)(/|$)' -or
-                $path -match '^s2pass_flutter_mock/(pubspec\.lock|\.metadata)$') {
+            if ($path -match '^coopwing_client/(build|\.dart_tool|android|ios|linux|macos|web)(/|$)' -or
+                $path -match '^coopwing_client/(pubspec\.lock|\.metadata)$') {
                 $generated += $path
             }
         }

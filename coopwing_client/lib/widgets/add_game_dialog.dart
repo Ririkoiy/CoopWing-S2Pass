@@ -108,7 +108,9 @@ class _AddGameDialogState extends State<AddGameDialog> {
                   style: TextStyle(
                     fontSize: 12,
                     fontStyle: FontStyle.italic,
-                    color: Theme.of(context).colorScheme.error.withValues(alpha: 0.8),
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.error.withValues(alpha: 0.8),
                   ),
                 ),
               ],
@@ -134,6 +136,15 @@ class _AddGameDialogState extends State<AddGameDialog> {
                       _draft == null
                           ? Localization().get('create_draft')
                           : Localization().get('save'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'Microsoft YaHei UI',
+                        fontFamilyFallback: [
+                          'Microsoft YaHei',
+                          'Segoe UI',
+                          'Arial',
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -167,7 +178,15 @@ class _AddGameDialogState extends State<AddGameDialog> {
               const SizedBox(height: 12),
               Text(
                 Localization().get('drag_exe_here'),
-                style: Theme.of(context).textTheme.titleMedium,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  fontFamily: 'Microsoft YaHei UI',
+                  fontFamilyFallback: const [
+                    'Microsoft YaHei',
+                    'Segoe UI',
+                    'Arial',
+                  ],
+                ),
               ),
               const SizedBox(height: 8),
               Text(Localization().get('browse_files_placeholder')),
@@ -180,7 +199,18 @@ class _AddGameDialogState extends State<AddGameDialog> {
                       r'C:\Games\ExampleGame\ExampleGame.exe';
                 },
                 icon: const Icon(Icons.folder_open),
-                label: Text(Localization().get('browse_files')),
+                label: Text(
+                  Localization().get('browse_files'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Microsoft YaHei UI',
+                    fontFamilyFallback: [
+                      'Microsoft YaHei',
+                      'Segoe UI',
+                      'Arial',
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
@@ -196,9 +226,7 @@ class _AddGameDialogState extends State<AddGameDialog> {
           onSubmitted: (_) => _createDraft(),
         ),
         const SizedBox(height: 10),
-        Text(
-          Localization().get('supported_exe_only'),
-        ),
+        Text(Localization().get('supported_exe_only')),
       ],
     );
   }
@@ -218,15 +246,15 @@ class _AddGameDialogState extends State<AddGameDialog> {
         const SizedBox(height: 14),
         _ReadOnlyRow(
           label: Localization().get('mode'),
-          value: Localization().get('adapter_type_${draft.adapterType.backendValue}'),
+          value: Localization().get(
+            'adapter_type_${draft.adapterType.backendValue}',
+          ),
         ),
         _ReadOnlyRow(label: 'exe_path', value: draft.exePath),
         _ReadOnlyRow(label: 'working_dir', value: draft.workingDir),
         _ReadOnlyRow(label: 'local_bind_host', value: draft.localBindHost),
         const SizedBox(height: 10),
-        Text(
-          Localization().get('draft_memory_note'),
-        ),
+        Text(Localization().get('draft_memory_note')),
       ],
     );
   }

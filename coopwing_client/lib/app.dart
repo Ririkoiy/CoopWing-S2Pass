@@ -6,6 +6,7 @@ import 'models/app_event.dart';
 import 'models/app_settings.dart';
 import 'models/backend_health.dart';
 import 'models/doctor_report.dart';
+import 'models/room_connection_prefill.dart';
 import 'models/server_preset.dart';
 import 'screens/about_screen.dart';
 import 'screens/home_screen.dart';
@@ -21,14 +22,28 @@ import 'services/mock_backend_client.dart';
 import 'services/localization.dart';
 import 'services/window_close_gateway.dart';
 
+@visibleForTesting
+BackendClient defaultPreviewBackendClient({
+  required HttpBackendClient httpClient,
+  BackendClient? injectedClient,
+}) {
+  return injectedClient ?? httpClient;
+}
+
 class S2PassPreviewApp extends StatelessWidget {
   const S2PassPreviewApp({
     super.key,
+    this.backendClient,
+    this.settingsClient,
+    this.doctorClient,
     this.exitBackendClient,
     this.backendProcessManager,
     this.windowCloseGateway,
   });
 
+  final BackendClient? backendClient;
+  final BackendClient? settingsClient;
+  final BackendClient? doctorClient;
   final BackendClient? exitBackendClient;
   final BackendProcessManager? backendProcessManager;
   final WindowCloseGateway? windowCloseGateway;
@@ -46,6 +61,13 @@ class S2PassPreviewApp extends StatelessWidget {
             useMaterial3: true,
             colorSchemeSeed: Colors.teal,
             brightness: Brightness.light,
+            fontFamily: 'Microsoft YaHei UI',
+            fontFamilyFallback: const [
+              'Microsoft YaHei',
+              'Segoe UI',
+              'Arial',
+              'sans-serif',
+            ],
             scaffoldBackgroundColor: const Color(0xFFF7F2E8),
             cardTheme: const CardThemeData(
               color: Colors.white,
@@ -57,6 +79,9 @@ class S2PassPreviewApp extends StatelessWidget {
             ),
           ),
           home: _PreviewShell(
+            backendClient: backendClient,
+            settingsClient: settingsClient,
+            doctorClient: doctorClient,
             exitBackendClient: exitBackendClient,
             backendProcessManager: backendProcessManager,
             windowCloseGateway: windowCloseGateway,
@@ -269,11 +294,17 @@ class _SidebarItem extends StatelessWidget {
 
 class _PreviewShell extends StatefulWidget {
   const _PreviewShell({
+    this.backendClient,
+    this.settingsClient,
+    this.doctorClient,
     this.exitBackendClient,
     this.backendProcessManager,
     this.windowCloseGateway,
   });
 
+  final BackendClient? backendClient;
+  final BackendClient? settingsClient;
+  final BackendClient? doctorClient;
   final BackendClient? exitBackendClient;
   final BackendProcessManager? backendProcessManager;
   final WindowCloseGateway? windowCloseGateway;
@@ -287,6 +318,8 @@ class _PreviewShellState extends State<_PreviewShell> {
   late final HttpBackendClient _httpClient;
   late final BackendProcessManager _backendProcessManager;
   late final BackendClient _client;
+  late final BackendClient _settingsClient;
+  late final BackendClient _doctorClient;
   late final BackendClient _exitBackendClient;
   late final WindowCloseGateway _windowCloseGateway;
   late final GracefulExitCoordinator _exitCoordinator;
@@ -296,6 +329,8 @@ class _PreviewShellState extends State<_PreviewShell> {
 
   int _selectedIndex = 0;
   String? _roomConnectionMode;
+  RoomConnectionPrefill? _roomConnectionPrefill;
+  int _roomConnectionPrefillSeq = 0;
   bool _loading = true;
   bool _closeInProgress = false;
   BackendHealth? _health;
@@ -322,7 +357,12 @@ class _PreviewShellState extends State<_PreviewShell> {
     super.initState();
     _mockClient = MockBackendClient();
     _httpClient = HttpBackendClient();
-    _client = _mockClient;
+    _client = defaultPreviewBackendClient(
+      httpClient: _httpClient,
+      injectedClient: widget.backendClient,
+    );
+    _settingsClient = widget.settingsClient ?? _mockClient;
+    _doctorClient = widget.doctorClient ?? _client;
     _exitBackendClient = widget.exitBackendClient ?? _httpClient;
     _ownsBackendProcessManager = widget.backendProcessManager == null;
     _backendProcessManager =
@@ -334,7 +374,7 @@ class _PreviewShellState extends State<_PreviewShell> {
       stopOwnedBackend: _backendProcessManager.stop,
     );
     _windowCloseGateway.setCloseRequestHandler(_handleCloseRequested);
-    _eventSubscription = _client.streamEvents().listen((event) {
+    _eventSubscription = _settingsClient.streamEvents().listen((event) {
       if (!mounted) {
         return;
       }
@@ -346,8 +386,12 @@ class _PreviewShellState extends State<_PreviewShell> {
       });
     });
     _backendProcessManager.addListener(_onBackendProcessChanged);
-    _backendProcessManager.ensureBackendRunning();
-    _load();
+    unawaited(_initializeBackendAndLoad());
+  }
+
+  Future<void> _initializeBackendAndLoad() async {
+    await _backendProcessManager.ensureBackendRunning();
+    await _load();
   }
 
   void _onBackendProcessChanged() {
@@ -460,9 +504,18 @@ class _PreviewShellState extends State<_PreviewShell> {
   }
 
   Future<void> _load() async {
-    final health = await _client.getHealth();
-    final settings = await _client.getSettings();
-    final servers = await _client.getServers();
+    BackendHealth health;
+    try {
+      health = await _client.getHealth();
+    } catch (_) {
+      health = const BackendHealth(
+        version: '',
+        uptimeSeconds: 0,
+        status: BackendConnectionStatus.disconnected,
+      );
+    }
+    final settings = await _settingsClient.getSettings();
+    final servers = await _settingsClient.getServers();
     if (!mounted) {
       return;
     }
@@ -475,8 +528,8 @@ class _PreviewShellState extends State<_PreviewShell> {
   }
 
   Future<void> _refreshSettings() async {
-    final settings = await _client.getSettings();
-    final servers = await _client.getServers();
+    final settings = await _settingsClient.getSettings();
+    final servers = await _settingsClient.getServers();
     if (mounted) {
       setState(() {
         _settings = settings;
@@ -487,17 +540,33 @@ class _PreviewShellState extends State<_PreviewShell> {
 
   Future<DoctorReport> _runDoctor() {
     setState(() => _selectedIndex = 3);
-    return _client.runDoctor();
+    return _doctorClient.runDoctor();
   }
 
   Future<void> _saveSettings(AppSettings settings) async {
-    await _client.saveSettings(settings);
+    await _settingsClient.saveSettings(settings);
     await _refreshSettings();
   }
 
   Future<void> _saveServerHost(String serverId, String host) async {
-    await _client.updateServerHost(serverId, host);
+    await _settingsClient.updateServerHost(serverId, host);
     await _refreshSettings();
+  }
+
+  void _usePortInRoomConnection(RoomConnectionPrefill prefill) {
+    setState(() {
+      _roomConnectionPrefillSeq += 1;
+      _roomConnectionPrefill = RoomConnectionPrefill(
+        gamePort: prefill.gamePort,
+        protocol: prefill.protocol,
+        source: prefill.source,
+        gameName: prefill.gameName,
+        executablePath: prefill.executablePath,
+        requestId: _roomConnectionPrefillSeq,
+      );
+      _roomConnectionMode = 'create';
+      _selectedIndex = 2;
+    });
   }
 
   /// Wraps a sidebar page in its layout chrome.
@@ -597,7 +666,10 @@ class _PreviewShellState extends State<_PreviewShell> {
         },
       ),
       // 1 My Games
-      MyGamesScreen(client: _client),
+      MyGamesScreen(
+        client: _client,
+        onUsePortInRoomConnection: _usePortInRoomConnection,
+      ),
       // 2 Room Connection
       RoomConnectionScreen(
         backendClient: _httpClient,
@@ -605,9 +677,10 @@ class _PreviewShellState extends State<_PreviewShell> {
         backendApiPort: settings?.backendApiPort ?? 21520,
         onRunDiagnostics: _runDoctor,
         initialMode: _roomConnectionMode,
+        prefill: _roomConnectionPrefill,
       ),
       // 3 Network Diagnostics
-      NetworkDoctorScreen(client: _client),
+      NetworkDoctorScreen(client: _doctorClient),
       // 4 Settings
       if (settings != null)
         SettingsScreen(

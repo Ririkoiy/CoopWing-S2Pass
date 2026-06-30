@@ -129,7 +129,7 @@ class TestBackendController(unittest.TestCase):
     def test_settings_and_servers_migration_from_example(self):
         # Write example json files
         example_settings = {
-            "default_server_id": "ririko_vps",
+            "default_server_id": "default_relay",
             "backend_api_port": 21520,
             "log_level": "INFO",
             "developer_mode": False,
@@ -137,9 +137,9 @@ class TestBackendController(unittest.TestCase):
         }
         example_servers = [
             {
-                "server_id": "ririko_vps",
+                "server_id": "default_relay",
                 "display_name": "Default VPS",
-                "host": "120.27.210.184",
+                "host": "relay.example.invalid",
                 "description": "Default Preview relay/signaling server",
                 "enabled": True
             }
@@ -171,7 +171,7 @@ class TestBackendController(unittest.TestCase):
                 # Check default server host
                 default_srv_id = controller.settings_store.get("default_server_id")
                 default_srv = controller.server_store.get(default_srv_id)
-                self.assertEqual(default_srv["host"], "120.27.210.184")
+                self.assertEqual(default_srv["host"], "relay.example.invalid")
 
     def test_launch_error_path(self):
         controller = BackendController(

@@ -2505,7 +2505,7 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help='服务器对客户端公布的 Relay 公网地址 (VPS 公网 IP 或域名)。'
              '优先级: --advertise-host > S2PASS_ADVERTISE_HOST 环境变量 > 默认值 127.0.0.1。'
-             '示例: --advertise-host 120.27.210.184',
+             '示例: --advertise-host 203.0.113.10',
     )
     parser.add_argument(
         '--relay-max-sessions-per-ip',

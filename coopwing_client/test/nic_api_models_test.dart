@@ -3,10 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/models/nic_api_models.dart';
-import 'package:s2pass_flutter_mock/services/http_backend_client.dart';
-import 'package:s2pass_flutter_mock/services/mock_backend_client.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/models/nic_api_models.dart';
+import 'package:coopwing_client/services/http_backend_client.dart';
+import 'package:coopwing_client/services/mock_backend_client.dart';
 
 void main() {
   group('NIC API models', () {

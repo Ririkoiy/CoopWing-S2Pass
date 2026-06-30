@@ -517,7 +517,14 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
             key: const Key('nic-coex-enable-button'),
             onPressed: null,
             icon: const Icon(Icons.lan_outlined),
-            label: Text(_nicText('nicSafetyEnableCoexistence')),
+            label: Text(
+              _nicText('nicSafetyEnableCoexistence'),
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                fontFamily: 'Microsoft YaHei UI',
+                fontFamilyFallback: ['Microsoft YaHei', 'Segoe UI', 'Arial'],
+              ),
+            ),
           ),
         ] else ...[
           Text(_nicText('nicSafetyCoexistenceHelp')),
@@ -530,7 +537,18 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
                     ? () => _confirmAndEnableCoexistence(adapter)
                     : null,
                 icon: const Icon(Icons.lan_outlined),
-                label: Text(_nicText('nicSafetyEnableCoexistence')),
+                label: Text(
+                  _nicText('nicSafetyEnableCoexistence'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Microsoft YaHei UI',
+                    fontFamilyFallback: [
+                      'Microsoft YaHei',
+                      'Segoe UI',
+                      'Arial',
+                    ],
+                  ),
+                ),
               ),
               const SizedBox(width: 12),
               if (_enablingCoex) Text(_nicText('nicSafetyEnablingCoexistence')),
@@ -796,7 +814,15 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
               Expanded(
                 child: Text(
                   _nicText('nicSafetyTitle'),
-                  style: Theme.of(context).textTheme.titleMedium,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Microsoft YaHei UI',
+                    fontFamilyFallback: const [
+                      'Microsoft YaHei',
+                      'Segoe UI',
+                      'Arial',
+                    ],
+                  ),
                 ),
               ),
               IconButton(

@@ -113,25 +113,69 @@ class _NetworkDoctorScreenState extends State<NetworkDoctorScreen> {
                   FilledButton.icon(
                     onPressed: _status == DoctorStatus.running ? null : _run,
                     icon: const Icon(Icons.play_arrow),
-                    label: Text(Localization().get('run_diagnostics')),
+                    label: Text(
+                      Localization().get('run_diagnostics'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'Microsoft YaHei UI',
+                        fontFamilyFallback: [
+                          'Microsoft YaHei',
+                          'Segoe UI',
+                          'Arial',
+                        ],
+                      ),
+                    ),
                   ),
                   OutlinedButton.icon(
                     onPressed: _report == null ? null : _viewReport,
                     icon: const Icon(Icons.article_outlined),
-                    label: Text(Localization().get('view_report')),
+                    label: Text(
+                      Localization().get('view_report'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'Microsoft YaHei UI',
+                        fontFamilyFallback: [
+                          'Microsoft YaHei',
+                          'Segoe UI',
+                          'Arial',
+                        ],
+                      ),
+                    ),
                   ),
                   OutlinedButton.icon(
                     onPressed: () =>
                         _placeholder(Localization().get('export_report')),
                     icon: const Icon(Icons.ios_share),
-                    label: Text(Localization().get('export_report')),
+                    label: Text(
+                      Localization().get('export_report'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'Microsoft YaHei UI',
+                        fontFamilyFallback: [
+                          'Microsoft YaHei',
+                          'Segoe UI',
+                          'Arial',
+                        ],
+                      ),
+                    ),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => _placeholder(
                       Localization().get('open_diagnostics_folder'),
                     ),
                     icon: const Icon(Icons.folder_open),
-                    label: Text(Localization().get('open_diagnostics_folder')),
+                    label: Text(
+                      Localization().get('open_diagnostics_folder'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'Microsoft YaHei UI',
+                        fontFamilyFallback: [
+                          'Microsoft YaHei',
+                          'Segoe UI',
+                          'Arial',
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),

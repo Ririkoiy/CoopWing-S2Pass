@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../models/adapter_traffic_rate.dart';
 import '../models/backend_api_models.dart';
 import '../models/doctor_report.dart';
+import '../models/room_connection_prefill.dart';
 import '../services/backend_client.dart';
 import '../services/localization.dart';
 import 'nic_safety_panel.dart';
@@ -25,11 +26,12 @@ class BackendBridgePanel extends StatefulWidget {
     this.backendApiPort = defaultBackendHttpPort,
     this.leadingContent,
     this.initialMode,
+    this.prefill,
   });
 
   static const defaultRelayRootHost = String.fromEnvironment(
     'COOPWING_DEFAULT_RELAY_HOST',
-    defaultValue: '120.27.210.184',
+    defaultValue: 'relay.example.invalid',
   );
   static const localPreviewRelayHost = defaultRelayRootHost;
   static const defaultRelayTcpPort = 9000;
@@ -46,6 +48,10 @@ class BackendBridgePanel extends StatefulWidget {
 
   /// Pre-select 'create' or 'join' mode. Ignored if null.
   final String? initialMode;
+
+  /// UI-only prefill from My Games. It fills local form fields but never
+  /// starts, creates, joins, or mutates protocol/session state.
+  final RoomConnectionPrefill? prefill;
 
   @override
   State<BackendBridgePanel> createState() => _BackendBridgePanelState();
@@ -98,6 +104,7 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
   Timer? _sessionPollTimer;
   Timer? _healthRetryTimer;
   int _healthRetryAttempts = 0;
+  int? _appliedPrefillRequestId;
 
   bool get _backendOnline => _health.isOnline;
 
@@ -149,6 +156,7 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     if (widget.initialMode == 'join') {
       _mode = _SessionMode.join;
     }
+    _applyRoomConnectionPrefill();
     _playerNameController.addListener(_handlePlayerNameChanged);
     _gameServerPortController.addListener(_handlePlayerNameChanged);
     _roomController.addListener(_handlePlayerNameChanged);
@@ -176,6 +184,9 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
         !_sessionStatusIsActive &&
         _serverHostController.text == oldWidget.defaultServerHost) {
       _serverHostController.text = widget.defaultServerHost;
+    }
+    if (oldWidget.prefill?.requestId != widget.prefill?.requestId) {
+      _applyRoomConnectionPrefill();
     }
   }
 
@@ -205,6 +216,30 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     if (mounted) {
       setState(() {});
     }
+  }
+
+  void _applyRoomConnectionPrefill() {
+    final prefill = widget.prefill;
+    if (prefill == null ||
+        prefill.requestId == _appliedPrefillRequestId ||
+        _busy ||
+        _sessionStatusIsActive ||
+        prefill.gamePort <= 0 ||
+        prefill.gamePort > 65535) {
+      return;
+    }
+    final port = prefill.gamePort.toString();
+    _gameServerPortController.text = port;
+    _adapterTargetPortController.text = port;
+    _roomTabIndex = 0;
+    _mode = _SessionMode.create;
+    _adapterMode = switch (prefill.protocol.toLowerCase()) {
+      'tcp' => _AdapterMode.tcpOnly,
+      'udp' => _AdapterMode.bundle,
+      'bundle' => _AdapterMode.bundle,
+      _ => _AdapterMode.bundle,
+    };
+    _appliedPrefillRequestId = prefill.requestId;
   }
 
   @override
@@ -2955,17 +2990,50 @@ class _LanDiscoverySection extends StatelessWidget {
               FilledButton.icon(
                 onPressed: backendOnline && !busy && !running ? onStart : null,
                 icon: const Icon(Icons.wifi_tethering),
-                label: Text(loc.get('lan_discovery_start')),
+                label: Text(
+                  loc.get('lan_discovery_start'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Microsoft YaHei UI',
+                    fontFamilyFallback: [
+                      'Microsoft YaHei',
+                      'Segoe UI',
+                      'Arial',
+                    ],
+                  ),
+                ),
               ),
               OutlinedButton.icon(
                 onPressed: backendOnline && !busy && running ? onStop : null,
                 icon: const Icon(Icons.stop_circle_outlined),
-                label: Text(loc.get('lan_discovery_stop')),
+                label: Text(
+                  loc.get('lan_discovery_stop'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Microsoft YaHei UI',
+                    fontFamilyFallback: [
+                      'Microsoft YaHei',
+                      'Segoe UI',
+                      'Arial',
+                    ],
+                  ),
+                ),
               ),
               OutlinedButton.icon(
                 onPressed: backendOnline && !busy ? onRefreshPeers : null,
                 icon: const Icon(Icons.sync),
-                label: Text(loc.get('lan_discovery_refresh_peers')),
+                label: Text(
+                  loc.get('lan_discovery_refresh_peers'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Microsoft YaHei UI',
+                    fontFamilyFallback: [
+                      'Microsoft YaHei',
+                      'Segoe UI',
+                      'Arial',
+                    ],
+                  ),
+                ),
               ),
             ],
           ),

@@ -1,201 +1,84 @@
-# Co-opWinG Usage Guide
+# Co-opWinG v0.6 Preview Usage
 
-🌐 Language: English | [简体中文](USAGE.zh-CN.md)
+This guide covers the public preview workflow. Co-opWinG is experimental and does not guarantee compatibility with every game or network.
 
-> This document applies to the Co-opWinG preview version.
-> Features, UI, and packaging may change over time.
+## Requirements
 
----
+- Windows 10 or Windows 11.
+- Co-opWinG desktop client from `coopwing_client/` or a preview package built from this source.
+- A reachable relay/signaling server running `server.py`, or a local test server.
+- A game that can be pointed at local TCP/UDP ports or that exposes observable local ports.
 
-## 1. Before You Start
-
-Co-opWinG is an experimental networking helper designed to improve connectivity for some co-op games, older multiplayer games, and peer-to-peer connection scenarios.
-
-The current version is mainly intended for:
-
-* LAN / remote multiplayer troubleshooting
-* UDP bridging and relay fallback testing
-* Windows preview testing
-
-It is not a VPN or a virtual LAN tool. It does not install a virtual network adapter or system driver.
-
----
-
-## 2. Suitable Use Cases
-
-Co-opWinG may be useful when:
-
-* The game communicates through TCP/UDP ports
-* Direct connection fails, but both players can access the same relay server
-* One player is behind a campus network, CGNAT, or strict NAT
-* The game supports connecting through a specified address or local port
-* You know, or can test, which ports the game uses
-
-Co-opWinG is not guaranteed to work with:
-
-* Games that strongly depend on official matchmaking servers
-* Fully encrypted games with non-configurable connection targets
-* Games that require virtual LAN broadcast discovery
-* Complex games that require protocol-level parsing or modification
-* Game scenarios where third-party networking tools are explicitly prohibited
-
----
-
-## 3. Basic Concepts
-
-### Room
-
-Co-opWinG uses a “room” to establish a connection between players.
-
-Usually, one player creates a room, and the other player joins by entering the room code.
-
-### Backend
-
-The Co-opWinG UI connects to a local backend. The backend handles network sessions, adapters, and relay-related logic.
-
-Under normal usage, users do not need to operate the backend manually.
-
-### Adapter
-
-An adapter connects a game’s local network traffic to Co-opWinG.
-
-### Relay
-
-If direct P2P connection fails, Co-opWinG can try to forward traffic through a relay server.
-
-Relay performance depends on server location, bandwidth, latency, and both players’ network environments.
-
----
-
-## 4. Typical Usage Flow
-
-### Host Side
+## First Run
 
 1. Start Co-opWinG.
-2. Wait until the backend status becomes available.
-3. Go to the room page.
-4. Click create room.
-5. Send the room code to the other player.
-6. Configure the game or adapter settings.
-7. Start the game or local bridge.
-8. Watch the connection status and traffic indicators.
+2. Wait for backend health to show ready.
+3. Keep the backend host as `127.0.0.1` unless you are developing the backend itself.
+4. Configure your relay/signaling host. The public example uses `relay.example.invalid`; replace it locally with your own host.
 
-### Join Side
+## Room Connection
 
-1. Start Co-opWinG.
-2. Wait until the backend status becomes available.
-3. Go to the room page.
-4. Enter the room code provided by the host.
-5. Click join room.
-6. Configure the game or adapter settings.
-7. Start the game or local bridge.
-8. Watch the connection status and traffic indicators.
+1. Choose Create or Join.
+2. Enter the relay/signaling host and ports. Defaults are TCP `9000` and UDP `9001`.
+3. Enter a player name.
+4. For Join, enter the room ID from the host.
+5. Choose an adapter mode:
+   - Bundle: shared TCP+UDP forwarding plus best-effort UDP broadcast/LAN discovery forwarding.
+   - UDP Only: generic UDP forwarding.
+   - TCP Only: generic TCP forwarding.
+6. Enter the game port when known.
+7. Start the session and test the game.
 
----
+## Process Port Detection
 
-## 5. Testing Suggestions
+Use this only as a helper for finding candidates.
 
-For the first test, it is recommended not to start with a complex game immediately.
+1. Start the game locally.
+2. In My Games, confirm “Game is running”. Co-opWinG records a local port snapshot.
+3. Open or join the game room/lobby.
+4. Confirm “Room is open”. Co-opWinG records a second snapshot.
+5. Review the candidate ports generated from the difference between the scans.
+6. Confirm and test a candidate before using it in Room Connection.
 
-Suggested testing order:
+The scan is local observation only. It does not inspect game memory, inject into the game, bypass Steam, or prove that a candidate will work.
 
-1. Both computers can start Co-opWinG normally.
-2. Both players can create / join a room successfully.
-3. Backend status is normal.
-4. Adapter status is normal.
-5. Traffic counters are changing.
-6. Then test the actual game.
+## Steam-aware Hints
 
----
+Co-opWinG can read local Steam install metadata and running process information when available. It uses that data only to add local profile hints and warnings. It does not log in to Steam, call Steam Web APIs, bypass Steam authentication, or convert Steamworks P2P games into LAN games automatically.
 
-## 6. FAQ
+## LAN Discovery
 
-### What should I do if the backend does not start?
+LAN discovery helps find nearby Co-opWinG instances. It does not create rooms, join rooms, or guarantee that the game’s own LAN browser will show anything.
 
-You can try:
+## Secondary IP
 
-* Restart Co-opWinG
-* Check whether antivirus software blocked it
-* Check Windows Firewall prompts
-* Make sure the program folder was not moved and no required files are missing
-* Check whether an old backend process is still running, or try using `Stop-CoopWing-Backend.bat`
+Secondary IP support is under Advanced settings. It is optional and manual-only.
 
-### What should I do if creating or joining a room fails?
+- Co-opWinG does not modify NICs automatically by default.
+- Use it only when a game cannot use loopback/local addresses and you understand the risk.
+- Review the preview/dry-run information before confirming any change.
+- Restore/release managed changes after testing.
 
-You can check:
+## Relay Diagnostics
 
-* Whether both players are using the same server configuration
-* Whether the room code is correct
-* Whether the network can access the relay / signaling server
-* Whether the firewall is blocking the program
-* Whether the backend status is normal
+Relay diagnostics expose status and counters useful for troubleshooting. The UI and backend status surfaces must not expose raw `relay_token` values.
 
-### What should I do if the game does not connect successfully?
+## What Co-opWinG Does Not Do
 
-You can check:
+- It is not a VPN.
+- It does not install a virtual network adapter.
+- It does not install a system driver.
+- It does not inject into games.
+- It does not bypass DRM, anti-cheat, Steam authentication, or platform protections.
+- It does not promise universal compatibility.
 
-* Whether the game port is correct
-* Whether the game actually uses a UDP or TCP local port
-* Whether the game allows manually connecting to an address
-* Whether the adapter configuration matches the game port
-* Whether both players have started the corresponding adapter
-* Whether a firewall is blocking the connection
+## Development Checks
 
-### Why is there traffic, but the game still does not connect?
+From the repository root:
 
-Possible reasons include:
-
-* The game requires multiple ports
-* The game requires a protocol-aware adapter
-* The game still performs official server verification
-* The game uses dynamic ports
-* The traffic direction does not match the configuration
-* The game itself does not support this connection method
-
----
-
-## 7. Windows Firewall Prompt
-
-Windows may show a firewall prompt the first time the program runs.
-
-If you want to test LAN or remote multiplayer connectivity, you usually need to allow Co-opWinG or its related backend program to access the network.
-
-If access is not allowed, you may encounter:
-
-* Room creation failure
-* Room joining failure
-* Local port receiving no data
-* Adapter showing no traffic
-* Game connection failure
-
----
-
-## 8. Information to Provide When Reporting Issues
-
-When submitting an issue, please provide as much of the following information as possible:
-
-* Windows version
-* Co-opWinG version
-* Whether you created a room or joined a room
-* Both players’ network environments, such as home broadband, campus network, mobile hotspot, or CGNAT
-* The game or test tool used
-* Configured ports
-* Whether traffic changes were observed
-* Whether relay fallback was triggered
-* Steps to reproduce
-* Logs or screenshots
-
----
-
-## 9. Current Limitations
-
-The current preview version still has the following limitations:
-
-* Mainly targets Windows
-* Not all games are supported
-* Manual port configuration may be required
-* Relay quality depends on the server and network environment
-* UI and wording are still being adjusted
-* Some features are still mainly intended for testing
-
-The current version is a preview build for testing, not a stable release.
+```powershell
+python -m unittest discover -s tests
+cd coopwing_client
+flutter analyze
+flutter test
+```

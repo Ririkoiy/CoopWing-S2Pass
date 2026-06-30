@@ -85,7 +85,7 @@ class LanDiscoveryConfig:
     announce_interval_seconds: float = _DEFAULT_ANNOUNCE_INTERVAL
     peer_timeout_seconds: float = _DEFAULT_PEER_TIMEOUT
     product_name: str = "Co-opWinG"
-    version: str = "0.4.0"
+    version: str = "0.6.0"
     instance_name: str = ""
 
 

@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/services/http_backend_client.dart';
-import 'package:s2pass_flutter_mock/services/mock_backend_client.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/services/http_backend_client.dart';
+import 'package:coopwing_client/services/mock_backend_client.dart';
 
 void main() {
   group('v2 session models', () {
@@ -400,6 +400,14 @@ void main() {
       );
       expect(HttpBackendClient.joinSessionTimeout, const Duration(seconds: 45));
       expect(HttpBackendClient.stopSessionTimeout, const Duration(seconds: 30));
+      expect(
+        HttpBackendClient.scanSnapshotTimeout,
+        const Duration(seconds: 30),
+      );
+      expect(
+        HttpBackendClient.runningGamesTimeout,
+        const Duration(seconds: 30),
+      );
     });
 
     test('createSession uses its extended timeout', () async {
@@ -900,6 +908,15 @@ void _gameApiHttpTests() {
     }, action: (c) => c.deleteGame('abc123'));
     expect(r.request.method, 'DELETE');
     expect(r.request.path, '/api/games/abc123');
+  });
+
+  test('deleteGame URL-encodes game id path segment', () async {
+    final r = await _captureGameCall({
+      'deleted': true,
+      'game_id': 'id with/slash',
+    }, action: (c) => c.deleteGame('id with/slash'));
+    expect(r.request.method, 'DELETE');
+    expect(r.request.path, '/api/games/id%20with%2Fslash');
   });
 
   test(

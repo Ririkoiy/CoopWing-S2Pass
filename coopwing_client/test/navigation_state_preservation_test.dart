@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/models/doctor_report.dart';
-import 'package:s2pass_flutter_mock/services/localization.dart';
-import 'package:s2pass_flutter_mock/services/mock_backend_client.dart';
-import 'package:s2pass_flutter_mock/widgets/backend_bridge_panel.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/models/doctor_report.dart';
+import 'package:coopwing_client/services/localization.dart';
+import 'package:coopwing_client/services/mock_backend_client.dart';
+import 'package:coopwing_client/widgets/backend_bridge_panel.dart';
 
 /// Tests for the sidebar-navigation state-preservation fix.
 ///

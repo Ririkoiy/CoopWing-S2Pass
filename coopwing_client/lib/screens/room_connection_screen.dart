@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/doctor_report.dart';
+import '../models/room_connection_prefill.dart';
 import '../services/backend_client.dart';
 import '../services/localization.dart';
 import '../widgets/backend_bridge_panel.dart';
@@ -14,6 +15,7 @@ class RoomConnectionScreen extends StatelessWidget {
     required this.backendApiPort,
     required this.onRunDiagnostics,
     this.initialMode,
+    this.prefill,
   });
 
   final BackendClient backendClient;
@@ -21,6 +23,7 @@ class RoomConnectionScreen extends StatelessWidget {
   final int backendApiPort;
   final Future<DoctorReport> Function() onRunDiagnostics;
   final String? initialMode;
+  final RoomConnectionPrefill? prefill;
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +50,7 @@ class RoomConnectionScreen extends StatelessWidget {
             backendApiPort: backendApiPort,
             onRunDiagnostics: onRunDiagnostics,
             initialMode: initialMode,
+            prefill: prefill,
           ),
         ],
       ),

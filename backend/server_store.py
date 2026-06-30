@@ -45,9 +45,9 @@ class ServerStore:
         # Hard fallback default servers list
         self._servers = [
             {
-                "server_id": "ririko_vps",
+                "server_id": "default_relay",
                 "display_name": "Default VPS",
-                "host": "120.27.210.184",
+                "host": "relay.example.invalid",
                 "description": "Default Preview relay/signaling server",
                 "enabled": True
             }

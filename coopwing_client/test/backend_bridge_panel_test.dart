@@ -1,16 +1,69 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/models/doctor_report.dart';
-import 'package:s2pass_flutter_mock/services/http_backend_client.dart';
-import 'package:s2pass_flutter_mock/services/mock_backend_client.dart';
-import 'package:s2pass_flutter_mock/services/localization.dart';
-import 'package:s2pass_flutter_mock/widgets/backend_bridge_panel.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/models/doctor_report.dart';
+import 'package:coopwing_client/models/room_connection_prefill.dart';
+import 'package:coopwing_client/services/http_backend_client.dart';
+import 'package:coopwing_client/services/mock_backend_client.dart';
+import 'package:coopwing_client/services/localization.dart';
+import 'package:coopwing_client/widgets/backend_bridge_panel.dart';
 
 void main() {
   setUp(() {
     Localization().setLanguage(Language.en);
+  });
+
+  testWidgets('use_port_in_room_connection_prefills_port_test', (tester) async {
+    final client = _CapturingMockClient();
+    addTearDown(client.dispose);
+
+    await tester.pumpWidget(
+      _bridgeTestApp(
+        client,
+        prefill: const RoomConnectionPrefill(
+          gamePort: 27015,
+          protocol: 'udp',
+          source: 'running_game_direct_scan',
+          requestId: 1,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final createPortField = tester.widget<TextField>(
+      find.descendant(
+        of: find.byKey(const Key('create-game-port-field')),
+        matching: find.byType(TextField),
+      ),
+    );
+    expect(createPortField.controller?.text, '27015');
+    expect(client.createCalls, 0);
+    expect(client.joinCalls, 0);
+  });
+
+  testWidgets('room_connection_still_requires_manual_create_or_join_test', (
+    tester,
+  ) async {
+    final client = _CapturingMockClient();
+    addTearDown(client.dispose);
+
+    await tester.pumpWidget(
+      _bridgeTestApp(
+        client,
+        prefill: const RoomConnectionPrefill(
+          gamePort: 27015,
+          protocol: 'bundle',
+          source: 'saved_game_scan',
+          requestId: 2,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(client.createCalls, 0);
+    expect(client.joinCalls, 0);
+    expect(find.widgetWithText(FilledButton, 'Create Room'), findsOneWidget);
   });
 
   testWidgets('NIC Safety panel is visible only in Advanced tab', (
@@ -431,7 +484,7 @@ void main() {
       expect(find.text('Peer endpoint'), findsOneWidget);
       expect(find.text('198.51.100.44:42001'), findsOneWidget);
       expect(find.text('Relay target'), findsOneWidget);
-      expect(find.text('120.27.210.184:9001'), findsOneWidget);
+      expect(find.text('relay.example.invalid:9001'), findsOneWidget);
       expect(find.textContaining('relay_token'), findsNothing);
 
       expect(find.text('session_id'), findsOneWidget);
@@ -513,7 +566,7 @@ void main() {
     expect(find.text('Peer endpoint'), findsOneWidget);
     expect(find.text('Not available yet'), findsOneWidget);
     expect(find.text('Relay target'), findsOneWidget);
-    expect(find.text('120.27.210.184:9001'), findsOneWidget);
+    expect(find.text('relay.example.invalid:9001'), findsOneWidget);
   });
 
   testWidgets('Room Connection shows relay inactivity note', (tester) async {
@@ -640,7 +693,7 @@ void main() {
 
     expect(find.text('Mock Nearby Co-opWinG'), findsOneWidget);
     expect(find.text('192.168.1.23:21520'), findsOneWidget);
-    expect(find.textContaining('Version: 0.4.0-preview'), findsOneWidget);
+    expect(find.textContaining('Version: 0.6.0-preview'), findsOneWidget);
     expect(find.textContaining('Last seen: 1.1s ago'), findsOneWidget);
     expect(find.textContaining('raw last_seen'), findsNothing);
   });
@@ -924,8 +977,8 @@ void main() {
     expect(find.widgetWithText(TextField, 'Relay/root host'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'Relay TCP port'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'Relay UDP port'), findsOneWidget);
-    expect(find.text('120.27.210.184'), findsOneWidget);
-    expect(find.text('Default 120.27.210.184'), findsOneWidget);
+    expect(find.text('relay.example.invalid'), findsOneWidget);
+    expect(find.text('Default relay.example.invalid'), findsOneWidget);
     expect(find.text('127.0.0.1'), findsWidgets);
     expect(find.text('9000'), findsOneWidget);
     expect(find.text('9001'), findsOneWidget);
@@ -2505,7 +2558,11 @@ void main() {
   );
 }
 
-Widget _bridgeTestApp(MockBackendClient client, {String? initialMode}) {
+Widget _bridgeTestApp(
+  MockBackendClient client, {
+  String? initialMode,
+  RoomConnectionPrefill? prefill,
+}) {
   return ListenableBuilder(
     listenable: Localization(),
     builder: (context, _) {
@@ -2516,6 +2573,7 @@ Widget _bridgeTestApp(MockBackendClient client, {String? initialMode}) {
               client: client,
               onRunDiagnostics: _testReport,
               initialMode: initialMode,
+              prefill: prefill,
             ),
           ),
         ),
@@ -2630,6 +2688,8 @@ Future<void> _showLanDiscoverySection(WidgetTester tester) async {
 }
 
 class _CapturingMockClient extends MockBackendClient {
+  int createCalls = 0;
+  int joinCalls = 0;
   String? lastCreateServerHost;
   int? lastCreateServerPort;
   int? lastCreateServerUdpPort;
@@ -2656,6 +2716,7 @@ class _CapturingMockClient extends MockBackendClient {
     bool forceRelay = true,
     AdapterConfig? adapterConfig,
   }) {
+    createCalls += 1;
     lastCreateServerHost = serverHost;
     lastCreateServerPort = serverPort;
     lastCreateServerUdpPort = serverUdpPort;
@@ -2687,6 +2748,7 @@ class _CapturingMockClient extends MockBackendClient {
     bool forceRelay = true,
     AdapterConfig? adapterConfig,
   }) {
+    joinCalls += 1;
     lastJoinServerHost = serverHost;
     lastJoinServerPort = serverPort;
     lastJoinServerUdpPort = serverUdpPort;

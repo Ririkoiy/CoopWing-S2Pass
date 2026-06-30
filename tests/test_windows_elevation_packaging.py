@@ -4,22 +4,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNNER_CMAKE = ROOT / "coopwing_client" / "windows" / "runner" / "CMakeLists.txt"
-UAC_PROPS = (
-    ROOT
-    / "coopwing_client"
-    / "windows"
-    / "runner"
-    / "require_administrator.props"
-)
+FLUTTER_ROOT = ROOT / "coopwing_client"
+RUNNER_CMAKE = FLUTTER_ROOT / "windows" / "runner" / "CMakeLists.txt"
+UAC_PROPS = FLUTTER_ROOT / "windows" / "runner" / "require_administrator.props"
+PRIVATE_PACKAGE_GLOB = "package_*_windows.ps1"
 BACKEND_SERVER = ROOT / "backend" / "server.py"
-PROCESS_MANAGER = (
-    ROOT
-    / "coopwing_client"
-    / "lib"
-    / "services"
-    / "backend_process_manager.dart"
-)
+PROCESS_MANAGER = FLUTTER_ROOT / "lib" / "services" / "backend_process_manager.dart"
 
 
 class WindowsElevationPackagingTests(unittest.TestCase):
@@ -39,6 +29,9 @@ class WindowsElevationPackagingTests(unittest.TestCase):
             'VS_USER_PROPS "${CMAKE_CURRENT_SOURCE_DIR}/require_administrator.props"',
             cmake,
         )
+
+    def test_private_package_scripts_are_not_public_source(self):
+        self.assertEqual(list(ROOT.glob(PRIVATE_PACKAGE_GLOB)), [])
 
     def test_packaged_backend_is_started_as_direct_child(self):
         source = PROCESS_MANAGER.read_text(encoding="utf-8")

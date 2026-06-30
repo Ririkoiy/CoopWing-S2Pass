@@ -1,9 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/models/doctor_report.dart';
-import 'package:s2pass_flutter_mock/models/game_profile.dart';
-import 'package:s2pass_flutter_mock/services/backend_client.dart';
-import 'package:s2pass_flutter_mock/services/mock_backend_client.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/models/doctor_report.dart';
+import 'package:coopwing_client/models/game_profile.dart';
+import 'package:coopwing_client/services/backend_client.dart';
+import 'package:coopwing_client/services/mock_backend_client.dart';
 
 void main() {
   test('MockBackendClient satisfies BackendClient contract', () async {
@@ -12,13 +12,13 @@ void main() {
     addTearDown(mockClient.dispose);
 
     final health = await client.getHealth();
-    expect(health.statusLabel, 'Mock Connected');
+    expect(health.statusLabel, 'Local Backend Connected');
 
     final settings = await client.getSettings();
     expect(settings.backendApiPort, 21520);
 
     final servers = await client.getServers();
-    expect(MockBackendClient.defaultRelayHost, '120.27.210.184');
+    expect(MockBackendClient.defaultRelayHost, 'relay.example.invalid');
     expect(servers.single.host, MockBackendClient.defaultRelayHost);
 
     final profiles = await client.getProfiles();
@@ -155,5 +155,25 @@ void main() {
     expect(error.code, 'SESSION_ALREADY_STOPPED');
     expect(error.message, 'Session is already stopped.');
     expect(error.details['session_id'], 's_test');
+  });
+
+  test('mock_delete_game_matches_backend_behavior_test', () async {
+    final client = MockBackendClient();
+    addTearDown(client.dispose);
+
+    final game = await client.createGame(
+      displayName: 'Delete Me',
+      executablePath: r'C:\Games\DeleteMe\DeleteMe.exe',
+    );
+    await client.deleteGame(game.gameId);
+
+    final games = await client.listGames();
+    expect(games.any((item) => item.gameId == game.gameId), isFalse);
+    await expectLater(
+      client.deleteGame(game.gameId),
+      throwsA(
+        isA<BackendError>().having((e) => e.code, 'code', 'GAME_NOT_FOUND'),
+      ),
+    );
   });
 }

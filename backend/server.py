@@ -58,10 +58,16 @@ from backend.nic_restorer import (
 from backend.nic_mutation_guard import NicMutationGuard
 from backend.nic_socket_smoke import NicSocketSmoke, SocketSmokeRequest
 from backend.process_port_detector import (
+    PortObservation,
+    ProcessInfo,
     ProcessPortDetectionError,
     ProcessPortDetector,
+    ScanSnapshot,
     SubprocessCommandRunner as ProcessPortSubprocessCommandRunner,
 )
+from backend.profile_suggester import suggest_profile
+from backend.running_game_detector import RunningGameDetector
+from backend.steam_detector import SteamDetector
 from backend.session_manager import SessionManager
 from secondary_ip_manager import (
     InMemoryLeaseStore,
@@ -73,13 +79,23 @@ from secondary_ip_manager import (
 )
 
 _START_TIME = time.time()
-_VERSION = "0.4.0"
+_VERSION = "0.6.0"
 _UNMANAGED_SECONDARY_REASON = (
     "secondary_ip_present_without_current_session_marker"
 )
 _UNMANAGED_COEXISTENCE_REASON = (
     "dhcpstaticipcoexistence_enabled_without_current_session_marker"
 )
+_SCAN_SNAPSHOT_STAGES = frozenset({
+    "before_launch",
+    "after_launch",
+    "main_menu",
+    "multiplayer_menu",
+    "room_created",
+    "room_joined",
+    "in_game",
+    "manual",
+})
 
 
 def _make_error_dict(code: str, message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -274,6 +290,7 @@ class _BackendHandler(BaseHTTPRequestHandler):
     lan_discovery: _LanDiscoveryService = None  # type: ignore[assignment]
     game_profiles: GameProfileStore = None  # type: ignore[assignment]
     process_port_detector: ProcessPortDetector = None  # type: ignore[assignment]
+    running_game_detector: RunningGameDetector = None  # type: ignore[assignment]
     nic_detector: NicDetector = None  # type: ignore[assignment]
     nic_applier: NicApplier = None  # type: ignore[assignment]
     nic_coexistence_enabler: CoexistenceEnabler = None  # type: ignore[assignment]
@@ -336,6 +353,18 @@ class _BackendHandler(BaseHTTPRequestHandler):
         if path == "/process-ports/scan":
             if self.command == "POST":
                 return ("process_ports_scan", None)
+            return ("method_not_allowed", None)
+        if path == "/process-ports/scan-snapshot":
+            if self.command == "POST":
+                return ("process_ports_scan_snapshot", None)
+            return ("method_not_allowed", None)
+        if path == "/process-ports/suggest-profile":
+            if self.command == "POST":
+                return ("process_ports_suggest_profile", None)
+            return ("method_not_allowed", None)
+        if path == "/process-ports/running-games":
+            if self.command == "GET":
+                return ("process_ports_running_games", None)
             return ("method_not_allowed", None)
         if path == "/api/nic/observed-state":
             if self.command == "GET":
@@ -401,13 +430,13 @@ class _BackendHandler(BaseHTTPRequestHandler):
                 if self.command == "DELETE":
                     return ("games_delete", game_id)
                 return ("method_not_allowed", None)
-            if len(parts) == 4 and parts[2] == "games":
-                game_id = parts[3]
-                action = parts[4] if len(parts) > 4 else ""
+            if len(parts) == 4:
+                game_id = parts[2]
+                action = parts[3]
                 if self.command == "POST":
-                    if action == "scan-ports" or parts[4] == "scan-ports":
+                    if action == "scan-ports":
                         return ("games_scan_ports", game_id)
-                    if action == "confirm-ports" or parts[4] == "confirm-ports":
+                    if action == "confirm-ports":
                         return ("games_confirm_ports", game_id)
                 return ("method_not_allowed", None)
             return ("not_found", None)
@@ -442,6 +471,8 @@ class _BackendHandler(BaseHTTPRequestHandler):
             self._handle_logs(sid)
         elif key == "list":
             self._handle_list()
+        elif key == "process_ports_running_games":
+            self._handle_process_ports_running_games()
         elif key == "games_list":
             self._handle_games_list()
         elif key == "games_get":
@@ -473,6 +504,10 @@ class _BackendHandler(BaseHTTPRequestHandler):
             self._handle_secondary_ip_release()
         elif key == "process_ports_scan":
             self._handle_process_ports_scan()
+        elif key == "process_ports_scan_snapshot":
+            self._handle_process_ports_scan_snapshot()
+        elif key == "process_ports_suggest_profile":
+            self._handle_process_ports_suggest_profile()
         elif key == "nic_dry_run":
             self._handle_nic_dry_run()
         elif key == "nic_add_secondary_ip":
@@ -498,9 +533,6 @@ class _BackendHandler(BaseHTTPRequestHandler):
             self._send_error(404, "NOT_FOUND", "Not found")
 
     def do_PUT(self) -> None:
-        self._send_error(405, "METHOD_NOT_ALLOWED", "Method not allowed")
-
-    def do_DELETE(self) -> None:
         self._send_error(405, "METHOD_NOT_ALLOWED", "Method not allowed")
 
     def do_PATCH(self) -> None:
@@ -579,6 +611,138 @@ class _BackendHandler(BaseHTTPRequestHandler):
             self._send_error(status, exc.code, exc.message, {"pid": pid})
             return
         self._send_json(200, result.to_dict())
+
+    def _handle_process_ports_scan_snapshot(self) -> None:
+        body = self._read_body()
+        if body is None:
+            return
+
+        target_pid = body.get("target_pid")
+        if target_pid is not None and (type(target_pid) is not int or target_pid <= 0):
+            self._send_error(
+                400,
+                "INVALID_REQUEST",
+                "target_pid must be a positive integer",
+                {"field": "target_pid"},
+            )
+            return
+
+        target_exe = body.get("target_exe")
+        if target_exe is not None and not isinstance(target_exe, str):
+            self._send_error(
+                400,
+                "INVALID_REQUEST",
+                "target_exe must be a string",
+                {"field": "target_exe"},
+            )
+            return
+
+        stage = body.get("stage", "manual")
+        if not isinstance(stage, str) or stage not in _SCAN_SNAPSHOT_STAGES:
+            self._send_error(
+                400,
+                "INVALID_REQUEST",
+                "stage must be a supported scan snapshot stage",
+                {"field": "stage", "allowed": sorted(_SCAN_SNAPSHOT_STAGES)},
+            )
+            return
+
+        platform_hint = body.get("platform_hint")
+        if platform_hint is not None and not isinstance(platform_hint, str):
+            self._send_error(
+                400,
+                "INVALID_REQUEST",
+                "platform_hint must be a string",
+                {"field": "platform_hint"},
+            )
+            return
+
+        try:
+            snapshot = self.process_port_detector.scan_snapshot(
+                target_pid=target_pid,
+                target_exe=target_exe,
+                stage=stage,
+                platform_hint=platform_hint,
+            )
+        except ProcessPortDetectionError as exc:
+            self._send_error(
+                400,
+                exc.code if exc.code.startswith("INVALID_") else "SCAN_FAILED",
+                exc.message,
+                {"target_pid": target_pid, "stage": stage},
+            )
+            return
+        except Exception as exc:
+            self._send_error(
+                500,
+                "SCAN_FAILED",
+                f"Port scan snapshot failed: {exc}",
+            )
+            return
+        self._send_json(200, snapshot.to_dict())
+
+    def _handle_process_ports_suggest_profile(self) -> None:
+        body = self._read_body()
+        if body is None:
+            return
+
+        snapshots_raw = body.get("snapshots")
+        if not isinstance(snapshots_raw, list):
+            self._send_error(
+                400,
+                "INVALID_REQUEST",
+                "snapshots must be a list",
+                {"field": "snapshots"},
+            )
+            return
+
+        curated_profile = body.get("curated_profile")
+        if curated_profile is not None and not isinstance(curated_profile, dict):
+            self._send_error(
+                400,
+                "INVALID_REQUEST",
+                "curated_profile must be an object",
+                {"field": "curated_profile"},
+            )
+            return
+
+        try:
+            snapshots = [
+                self._parse_scan_snapshot_dict(raw, index)
+                for index, raw in enumerate(snapshots_raw)
+            ]
+            suggestion = suggest_profile(
+                snapshots,
+                platform_hint=self._optional_body_str(body, "platform_hint"),
+                steam_appid=self._optional_body_str(body, "steam_appid"),
+                game_name=self._optional_body_str(body, "game_name"),
+                curated_profile=curated_profile,
+            )
+        except BackendError as exc:
+            self._send_error(400, exc.code, exc.message, exc.details)
+            return
+        except (TypeError, ValueError) as exc:
+            self._send_error(
+                400,
+                "INVALID_REQUEST",
+                "Malformed scan snapshot",
+                {"reason": str(exc)},
+            )
+            return
+
+        data = suggestion.to_dict()
+        data["apply_requires_confirmation"] = True
+        self._send_json(200, data)
+
+    def _handle_process_ports_running_games(self) -> None:
+        try:
+            candidates = self.running_game_detector.detect_running_games()
+        except Exception:
+            candidates = []
+        self._send_json(
+            200,
+            {"games": [candidate.to_dict() for candidate in candidates]},
+        )
 
     def _observe_nic_state(self) -> ObservedNetworkState:
         try:
@@ -981,6 +1145,347 @@ class _BackendHandler(BaseHTTPRequestHandler):
     # helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _optional_body_str(body: Dict[str, Any], field: str) -> Optional[str]:
+        value = body.get(field)
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field} must be a string",
+                details={"field": field},
+            )
+        return value
+
+    @staticmethod
+    def _required_snapshot_int(
+        raw: Dict[str, Any],
+        field: str,
+        snapshot_index: int,
+    ) -> int:
+        value = raw.get(field)
+        if type(value) is not int:
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].{field} must be an integer",
+                details={"field": f"snapshots[{snapshot_index}].{field}"},
+            )
+        return value
+
+    @staticmethod
+    def _optional_snapshot_int(
+        raw: Dict[str, Any],
+        field: str,
+        snapshot_index: int,
+    ) -> Optional[int]:
+        value = raw.get(field)
+        if value is None:
+            return None
+        if type(value) is not int:
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].{field} must be an integer",
+                details={"field": f"snapshots[{snapshot_index}].{field}"},
+            )
+        return value
+
+    @staticmethod
+    def _optional_snapshot_str(
+        raw: Dict[str, Any],
+        field: str,
+        snapshot_index: int,
+    ) -> Optional[str]:
+        value = raw.get(field)
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].{field} must be a string",
+                details={"field": f"snapshots[{snapshot_index}].{field}"},
+            )
+        return value
+
+    @staticmethod
+    def _snapshot_str_list(
+        value: Any,
+        field: str,
+        snapshot_index: int,
+    ) -> List[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].{field} must be a list",
+                details={"field": f"snapshots[{snapshot_index}].{field}"},
+            )
+        return [str(item) for item in value]
+
+    @classmethod
+    def _parse_process_info_dict(
+        cls,
+        raw: Any,
+        snapshot_index: int,
+        item_index: int,
+    ) -> ProcessInfo:
+        if not isinstance(raw, dict):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=(
+                    f"snapshots[{snapshot_index}].process_tree[{item_index}] "
+                    "must be an object"
+                ),
+                details={
+                    "field": (
+                        f"snapshots[{snapshot_index}].process_tree[{item_index}]"
+                    )
+                },
+            )
+        field_prefix = f"snapshots[{snapshot_index}].process_tree[{item_index}]"
+        pid = raw.get("pid")
+        if type(pid) is not int:
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field_prefix}.pid must be an integer",
+                details={"field": f"{field_prefix}.pid"},
+            )
+        ppid = raw.get("ppid")
+        if ppid is not None and type(ppid) is not int:
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field_prefix}.ppid must be an integer",
+                details={"field": f"{field_prefix}.ppid"},
+            )
+        name = raw.get("name", "")
+        if not isinstance(name, str):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field_prefix}.name must be a string",
+                details={"field": f"{field_prefix}.name"},
+            )
+        return ProcessInfo(
+            pid=pid,
+            ppid=ppid,
+            name=name,
+            exe=cls._nullable_dict_str(raw, "exe", f"{field_prefix}.exe"),
+            command_line=cls._nullable_dict_str(
+                raw,
+                "command_line",
+                f"{field_prefix}.command_line",
+            ),
+        )
+
+    @classmethod
+    def _parse_port_observation_dict(
+        cls,
+        raw: Any,
+        snapshot_index: int,
+        item_index: int,
+    ) -> PortObservation:
+        if not isinstance(raw, dict):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=(
+                    f"snapshots[{snapshot_index}].observations[{item_index}] "
+                    "must be an object"
+                ),
+                details={
+                    "field": (
+                        f"snapshots[{snapshot_index}].observations[{item_index}]"
+                    )
+                },
+            )
+        field_prefix = f"snapshots[{snapshot_index}].observations[{item_index}]"
+        protocol = raw.get("protocol")
+        if not isinstance(protocol, str) or protocol not in ("tcp", "udp"):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field_prefix}.protocol must be tcp or udp",
+                details={"field": f"{field_prefix}.protocol"},
+            )
+        local_address = raw.get("local_address")
+        if not isinstance(local_address, str):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field_prefix}.local_address must be a string",
+                details={"field": f"{field_prefix}.local_address"},
+            )
+        local_port = raw.get("local_port")
+        if type(local_port) is not int:
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field_prefix}.local_port must be an integer",
+                details={"field": f"{field_prefix}.local_port"},
+            )
+        pid = raw.get("pid")
+        if pid is not None and type(pid) is not int:
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{field_prefix}.pid must be an integer",
+                details={"field": f"{field_prefix}.pid"},
+            )
+        return PortObservation(
+            protocol=protocol,
+            local_address=local_address,
+            local_port=local_port,
+            remote_address=cls._nullable_dict_str(
+                raw,
+                "remote_address",
+                f"{field_prefix}.remote_address",
+            ),
+            remote_port=cls._nullable_dict_int(
+                raw,
+                "remote_port",
+                f"{field_prefix}.remote_port",
+            ),
+            state=cls._nullable_dict_str(raw, "state", f"{field_prefix}.state"),
+            pid=pid,
+            process_name=cls._nullable_dict_str(
+                raw,
+                "process_name",
+                f"{field_prefix}.process_name",
+            ),
+            process_role=cls._dict_str_with_default(
+                raw,
+                "process_role",
+                "unknown",
+                f"{field_prefix}.process_role",
+            ),
+            confidence=cls._dict_str_with_default(
+                raw,
+                "confidence",
+                "low",
+                f"{field_prefix}.confidence",
+            ),
+            reasons=cls._snapshot_str_list(
+                raw.get("reasons", []),
+                f"observations[{item_index}].reasons",
+                snapshot_index,
+            ),
+        )
+
+    @classmethod
+    def _parse_scan_snapshot_dict(
+        cls,
+        raw: Any,
+        snapshot_index: int,
+    ) -> ScanSnapshot:
+        if not isinstance(raw, dict):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}] must be an object",
+                details={"field": f"snapshots[{snapshot_index}]"},
+            )
+        stage = raw.get("stage")
+        if not isinstance(stage, str):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].stage must be a string",
+                details={"field": f"snapshots[{snapshot_index}].stage"},
+            )
+        process_tree_raw = raw.get("process_tree", [])
+        if not isinstance(process_tree_raw, list):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].process_tree must be a list",
+                details={"field": f"snapshots[{snapshot_index}].process_tree"},
+            )
+        observations_raw = raw.get("observations", [])
+        if not isinstance(observations_raw, list):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].observations must be a list",
+                details={"field": f"snapshots[{snapshot_index}].observations"},
+            )
+        summary = raw.get("summary", {})
+        if not isinstance(summary, dict):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"snapshots[{snapshot_index}].summary must be an object",
+                details={"field": f"snapshots[{snapshot_index}].summary"},
+            )
+        return ScanSnapshot(
+            stage=stage,
+            timestamp_ms=cls._required_snapshot_int(
+                raw,
+                "timestamp_ms",
+                snapshot_index,
+            ),
+            target_pid=cls._optional_snapshot_int(
+                raw,
+                "target_pid",
+                snapshot_index,
+            ),
+            target_exe=cls._optional_snapshot_str(
+                raw,
+                "target_exe",
+                snapshot_index,
+            ),
+            detected_platform=cls._optional_snapshot_str(
+                raw,
+                "detected_platform",
+                snapshot_index,
+            ),
+            steam_appid=cls._optional_snapshot_str(
+                raw,
+                "steam_appid",
+                snapshot_index,
+            ),
+            process_tree=[
+                cls._parse_process_info_dict(item, snapshot_index, item_index)
+                for item_index, item in enumerate(process_tree_raw)
+            ],
+            observations=[
+                cls._parse_port_observation_dict(item, snapshot_index, item_index)
+                for item_index, item in enumerate(observations_raw)
+            ],
+            summary=dict(summary),
+        )
+
+    @staticmethod
+    def _nullable_dict_str(raw: Dict[str, Any], field: str, label: str) -> Optional[str]:
+        value = raw.get(field)
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{label} must be a string",
+                details={"field": label},
+            )
+        return value
+
+    @staticmethod
+    def _nullable_dict_int(raw: Dict[str, Any], field: str, label: str) -> Optional[int]:
+        value = raw.get(field)
+        if value is None:
+            return None
+        if type(value) is not int:
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{label} must be an integer",
+                details={"field": label},
+            )
+        return value
+
+    @staticmethod
+    def _dict_str_with_default(
+        raw: Dict[str, Any],
+        field: str,
+        default: str,
+        label: str,
+    ) -> str:
+        value = raw.get(field, default)
+        if not isinstance(value, str):
+            raise BackendError(
+                code="INVALID_REQUEST",
+                message=f"{label} must be a string",
+                details={"field": label},
+            )
+        return value
+
     def _read_body(self) -> Optional[Dict[str, Any]]:
         content_length = int(self.headers.get("Content-Length", 0))
         if content_length == 0:
@@ -1031,6 +1536,7 @@ def make_server(
     lan_discovery_factory: Optional[Callable[[LanDiscoveryConfig], Any]] = None,
     secondary_ip_manager: Optional[Any] = None,
     process_port_detector: Optional[ProcessPortDetector] = None,
+    running_game_detector: Optional[RunningGameDetector] = None,
     nic_detector: Optional[NicDetector] = None,
     nic_applier: Optional[NicApplier] = None,
     nic_coexistence_enabler: Optional[CoexistenceEnabler] = None,
@@ -1056,6 +1562,13 @@ def make_server(
     _ConfiguredHandler.process_port_detector = (
         process_port_detector
         or ProcessPortDetector(ProcessPortSubprocessCommandRunner())
+    )
+    _ConfiguredHandler.running_game_detector = (
+        running_game_detector
+        or RunningGameDetector(
+            command_runner=ProcessPortSubprocessCommandRunner(),
+            steam_detector=SteamDetector(),
+        )
     )
     _ConfiguredHandler.nic_detector = (
         nic_detector or NicDetector(NicSubprocessCommandRunner())

@@ -160,4 +160,21 @@ abstract class BackendClient {
     required List<int> tcpPorts,
     required List<int> udpPorts,
   });
+
+  Future<ScanSnapshotDto> scanProcessPortSnapshot({
+    int? targetPid,
+    String? targetExe,
+    String stage = 'manual',
+    String? platformHint,
+  });
+
+  Future<ProfileSuggestionDto> suggestProcessPortProfile({
+    required List<ScanSnapshotDto> snapshots,
+    String? platformHint,
+    String? steamAppid,
+    String? gameName,
+    Map<String, Object?>? curatedProfile,
+  });
+
+  Future<List<RunningGameCandidateDto>> detectRunningGames();
 }

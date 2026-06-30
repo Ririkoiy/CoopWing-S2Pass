@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
-import 'package:s2pass_flutter_mock/models/nic_api_models.dart';
-import 'package:s2pass_flutter_mock/services/localization.dart';
-import 'package:s2pass_flutter_mock/services/mock_backend_client.dart';
-import 'package:s2pass_flutter_mock/widgets/nic_safety_panel.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
+import 'package:coopwing_client/models/nic_api_models.dart';
+import 'package:coopwing_client/services/localization.dart';
+import 'package:coopwing_client/services/mock_backend_client.dart';
+import 'package:coopwing_client/widgets/nic_safety_panel.dart';
 
 const _guid = '{AAAA1111-0000-0000-0000-000000000001}';
 

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s2pass_flutter_mock/models/adapter_traffic_rate.dart';
-import 'package:s2pass_flutter_mock/models/backend_api_models.dart';
+import 'package:coopwing_client/models/adapter_traffic_rate.dart';
+import 'package:coopwing_client/models/backend_api_models.dart';
 
 void main() {
   group('AdapterTrafficRateCalculator', () {

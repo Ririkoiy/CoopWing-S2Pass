@@ -12,13 +12,16 @@ import socket
 import sys
 import threading
 import time
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 # Ensure backend is importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.lan_discovery import LanPeer
+from backend.game_profiles import GameProfileStore
 from backend.nic_detector import (
     BroadcastCandidates,
     CommandResult as NicCommandResult,
@@ -32,10 +35,14 @@ from backend.nic_applier import NicApplier
 from backend.nic_coexistence import CoexistenceEnabler
 from backend.nic_restorer import ManagedRestorer
 from backend.process_port_detector import (
+    PortObservation,
     ProcessPortCandidate,
     ProcessPortDetectionError,
+    ProcessInfo,
     ProcessPortScanResult,
+    ScanSnapshot,
 )
+from backend.running_game_detector import RunningGameCandidate
 from backend.server import make_server
 from secondary_ip_manager import AdapterBindDecision, SecondaryIpRecommendation, SecondaryIpStatus
 
@@ -126,7 +133,7 @@ class TestHealthEndpoint(HTTPTestBase):
 
     def test_health_version(self):
         _, data = self.req("GET", "/health")
-        self.assertEqual(data["version"], "0.4.0")
+        self.assertEqual(data["version"], "0.6.0")
 
     def test_health_uptime(self):
         _, data = self.req("GET", "/health")
@@ -142,6 +149,7 @@ class TestHealthEndpoint(HTTPTestBase):
 class _FakeProcessPortDetector:
     def __init__(self):
         self.calls = []
+        self.scan_snapshot_calls = []
 
     def scan_pid(self, pid):
         self.calls.append(pid)
@@ -173,15 +181,130 @@ class _FakeProcessPortDetector:
             ],
         )
 
+    def scan_snapshot(
+        self,
+        target_pid=None,
+        target_exe=None,
+        stage="manual",
+        platform_hint=None,
+    ):
+        self.scan_snapshot_calls.append({
+            "target_pid": target_pid,
+            "target_exe": target_exe,
+            "stage": stage,
+            "platform_hint": platform_hint,
+        })
+        return ScanSnapshot(
+            stage=stage,
+            timestamp_ms=123456789,
+            target_pid=target_pid,
+            target_exe=target_exe,
+            detected_platform=platform_hint,
+            steam_appid="221040" if platform_hint == "steam" else None,
+            process_tree=[
+                ProcessInfo(
+                    pid=target_pid or 12345,
+                    ppid=1000,
+                    name="BH6.exe",
+                    exe=target_exe,
+                ),
+            ],
+            observations=[
+                PortObservation(
+                    protocol="udp",
+                    local_address="0.0.0.0",
+                    local_port=4380,
+                    pid=target_pid,
+                    process_name="BH6.exe",
+                    process_role="target_game",
+                    confidence="high",
+                    reasons=["fake snapshot"],
+                ),
+            ],
+            summary={"total_observations": 1},
+        )
+
+
+class _FakeRunningGameDetector:
+    def __init__(self):
+        self.calls = 0
+
+    def detect_running_games(self):
+        self.calls += 1
+        return [
+            RunningGameCandidate(
+                pid=12345,
+                ppid=1000,
+                process_name="BH6.exe",
+                exe=r"D:\SteamLibrary\steamapps\common\Resident Evil 6\BH6.exe",
+                platform="steam",
+                steam_appid="221040",
+                display_name="Resident Evil 6",
+                install_dir="Resident Evil 6",
+                confidence="high",
+                reasons=[
+                    "process executable is under Steam library",
+                    "matched appmanifest installdir",
+                    "process is currently running",
+                ],
+            )
+        ]
+
+
+def _snapshot_dict(
+    *,
+    stage="in_game",
+    protocol="udp",
+    port=4380,
+    confidence="high",
+    role="target_game",
+    process_name="BH6.exe",
+):
+    return ScanSnapshot(
+        stage=stage,
+        timestamp_ms=123456789,
+        target_pid=12345,
+        target_exe="C:\\Games\\Resident Evil 6\\BH6.exe",
+        detected_platform="steam",
+        steam_appid="221040",
+        process_tree=[
+            ProcessInfo(
+                pid=12345,
+                ppid=1000,
+                name="BH6.exe",
+                exe="C:\\Games\\Resident Evil 6\\BH6.exe",
+            ),
+        ],
+        observations=[
+            PortObservation(
+                protocol=protocol,
+                local_address="0.0.0.0",
+                local_port=port,
+                pid=12345,
+                process_name=process_name,
+                process_role=role,
+                confidence=confidence,
+                reasons=["fabricated HTTP test observation"],
+            ),
+        ],
+        summary={"total_observations": 1},
+    ).to_dict()
+
 
 class TestProcessPortEndpoint(unittest.TestCase):
     def setUp(self):
+        self.profile_tmp = tempfile.TemporaryDirectory()
         self.detector = _FakeProcessPortDetector()
+        self.running_game_detector = _FakeRunningGameDetector()
         self.server = make_server(
             host="127.0.0.1",
             port=0,
             quiet=True,
             process_port_detector=self.detector,
+            running_game_detector=self.running_game_detector,
+        )
+        self.server.RequestHandlerClass.game_profiles = GameProfileStore(
+            Path(self.profile_tmp.name) / "game_profiles.json"
         )
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(
@@ -194,6 +317,7 @@ class TestProcessPortEndpoint(unittest.TestCase):
         self.server.shutdown()
         self.thread.join(timeout=2)
         self.server.server_close()
+        self.profile_tmp.cleanup()
 
     def req(self, method, path, body=None):
         return _request(method, path, body=body, port=self.port)
@@ -227,6 +351,204 @@ class TestProcessPortEndpoint(unittest.TestCase):
 
         self.assertEqual(status, 405)
         self.assertEqual(data["error"]["code"], "METHOD_NOT_ALLOWED")
+
+    def test_process_ports_scan_snapshot_returns_snapshot(self):
+        body = {
+            "target_pid": 12345,
+            "target_exe": "C:\\Games\\Resident Evil 6\\BH6.exe",
+            "stage": "room_created",
+            "platform_hint": "steam",
+        }
+        status, data = self.req("POST", "/process-ports/scan-snapshot", body)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(self.detector.scan_snapshot_calls, [body])
+        self.assertEqual(data["stage"], "room_created")
+        self.assertEqual(data["target_pid"], 12345)
+        self.assertEqual(data["target_exe"], body["target_exe"])
+        self.assertEqual(data["detected_platform"], "steam")
+        self.assertEqual(data["steam_appid"], "221040")
+        self.assertEqual(data["observations"][0]["local_port"], 4380)
+
+    def test_process_ports_scan_snapshot_rejects_invalid_stage(self):
+        status, data = self.req(
+            "POST",
+            "/process-ports/scan-snapshot",
+            {"stage": "bad_stage"},
+        )
+
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "INVALID_REQUEST")
+        self.assertEqual(self.detector.scan_snapshot_calls, [])
+
+    def test_process_ports_scan_snapshot_rejects_invalid_target_pid(self):
+        for bad_pid in (0, -1, "12345"):
+            status, data = self.req(
+                "POST",
+                "/process-ports/scan-snapshot",
+                {"target_pid": bad_pid},
+            )
+
+            self.assertEqual(status, 400)
+            self.assertEqual(data["error"]["code"], "INVALID_REQUEST")
+        self.assertEqual(self.detector.scan_snapshot_calls, [])
+
+    def test_process_ports_scan_legacy_endpoint_shape_unchanged(self):
+        status, data = self.req("POST", "/process-ports/scan", {"pid": 12345})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(set(data.keys()), {"pid", "candidates"})
+        self.assertNotIn("stage", data)
+        self.assertNotIn("observations", data)
+        self.assertNotIn("apply_requires_confirmation", data)
+
+    def test_suggest_profile_returns_candidate_rules(self):
+        status, data = self.req(
+            "POST",
+            "/process-ports/suggest-profile",
+            {
+                "snapshots": [_snapshot_dict(port=27015, protocol="tcp")],
+                "platform_hint": "steam",
+                "steam_appid": "221040",
+                "game_name": "Resident Evil 6",
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["candidate_rules"])
+        self.assertEqual(data["candidate_rules"][0]["type"], "tcp_forward")
+        self.assertEqual(data["candidate_rules"][0]["local_port"], 27015)
+
+    def test_suggest_profile_response_has_apply_requires_confirmation_true(self):
+        status, data = self.req(
+            "POST",
+            "/process-ports/suggest-profile",
+            {"snapshots": [_snapshot_dict()]},
+        )
+
+        self.assertEqual(status, 200)
+        self.assertIs(data["apply_requires_confirmation"], True)
+
+    def test_suggest_profile_rejects_malformed_snapshots(self):
+        cases = [
+            {"snapshots": "not-a-list"},
+            {"snapshots": ["not-an-object"]},
+            {"snapshots": [{"stage": "in_game"}]},
+            {"snapshots": [_snapshot_dict()], "game_name": 221040},
+        ]
+        for body in cases:
+            status, data = self.req(
+                "POST",
+                "/process-ports/suggest-profile",
+                body,
+            )
+
+            self.assertEqual(status, 400)
+            self.assertEqual(data["error"]["code"], "INVALID_REQUEST")
+
+    def test_suggest_profile_does_not_persist_or_apply(self):
+        before_status, before_data = self.req("GET", "/api/games")
+        status, data = self.req(
+            "POST",
+            "/process-ports/suggest-profile",
+            {
+                "snapshots": [],
+                "game_name": "Resident Evil 6",
+            },
+        )
+        after_status, after_data = self.req("GET", "/api/games")
+
+        self.assertEqual(before_status, 200)
+        self.assertEqual(status, 200)
+        self.assertEqual(after_status, 200)
+        self.assertEqual(before_data, {"games": []})
+        self.assertEqual(after_data, {"games": []})
+        self.assertIs(data["apply_requires_confirmation"], True)
+
+    def test_suggest_profile_steam_re6_warning_present(self):
+        status, data = self.req(
+            "POST",
+            "/process-ports/suggest-profile",
+            {
+                "snapshots": [],
+                "platform_hint": "steam",
+                "steam_appid": "221040",
+                "game_name": "Resident Evil 6",
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data["platform"], "steam")
+        self.assertTrue(any("Steam" in warning for warning in data["warnings"]))
+        self.assertTrue(any("P2P" in warning for warning in data["warnings"]))
+
+    def test_running_games_api_returns_candidates(self):
+        status, data = self.req("GET", "/process-ports/running-games")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(self.running_game_detector.calls, 1)
+        self.assertEqual(set(data.keys()), {"games"})
+        self.assertEqual(len(data["games"]), 1)
+        game = data["games"][0]
+        self.assertEqual(game["pid"], 12345)
+        self.assertEqual(game["platform"], "steam")
+        self.assertEqual(game["steam_appid"], "221040")
+        self.assertEqual(game["display_name"], "Resident Evil 6")
+        self.assertEqual(game["confidence"], "high")
+        self.assertIn("process is currently running", game["reasons"])
+
+    def test_running_games_api_does_not_persist_or_apply(self):
+        before_status, before_data = self.req("GET", "/api/games")
+        status, data = self.req("GET", "/process-ports/running-games")
+        after_status, after_data = self.req("GET", "/api/games")
+
+        self.assertEqual(before_status, 200)
+        self.assertEqual(status, 200)
+        self.assertEqual(after_status, 200)
+        self.assertEqual(before_data, {"games": []})
+        self.assertEqual(after_data, {"games": []})
+        self.assertEqual(len(data["games"]), 1)
+
+    def test_backend_delete_game_removes_profile_from_store(self):
+        create_status, created = self.req(
+            "POST",
+            "/api/games",
+            {
+                "display_name": "wallpaper64",
+                "executable_path": "D:\\Steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe",
+            },
+        )
+
+        delete_status, delete_data = self.req(
+            "DELETE",
+            f"/api/games/{created['game_id']}",
+        )
+        get_status, get_data = self.req("GET", f"/api/games/{created['game_id']}")
+        list_status, list_data = self.req("GET", "/api/games")
+
+        self.assertEqual(create_status, 201)
+        self.assertEqual(delete_status, 200)
+        self.assertEqual(delete_data["deleted"], True)
+        self.assertEqual(get_status, 404)
+        self.assertEqual(get_data["error"]["code"], "GAME_NOT_FOUND")
+        self.assertEqual(list_status, 200)
+        self.assertEqual(list_data, {"games": []})
+
+    def test_backend_delete_missing_game_returns_game_not_found(self):
+        status, data = self.req("DELETE", "/api/games/missing-game")
+
+        self.assertEqual(status, 404)
+        self.assertEqual(data["error"]["code"], "GAME_NOT_FOUND")
+
+    def test_backend_game_action_routes_accept_game_id(self):
+        status, data = self.req(
+            "POST",
+            "/api/games/missing-game/scan-ports",
+            {"stage": "manual"},
+        )
+
+        self.assertEqual(status, 404)
+        self.assertEqual(data["error"]["code"], "GAME_NOT_FOUND")
 
 
 class TestBackendRunnerMode(unittest.TestCase):

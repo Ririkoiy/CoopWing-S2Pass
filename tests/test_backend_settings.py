@@ -40,8 +40,8 @@ class TestBackendSettings(unittest.TestCase):
         store = ServerStore(self.temp_servers)
         servers = store.get_all()
         self.assertEqual(len(servers), 1)
-        self.assertEqual(servers[0]["server_id"], "ririko_vps")
-        self.assertEqual(servers[0]["host"], "120.27.210.184")
+        self.assertEqual(servers[0]["server_id"], "default_relay")
+        self.assertEqual(servers[0]["host"], "relay.example.invalid")
         self.assertTrue(os.path.exists(self.temp_servers))
 
     def test_server_store_crud(self):
@@ -72,7 +72,7 @@ class TestBackendSettings(unittest.TestCase):
         
         # Delete default server should fail
         with self.assertRaises(ValueError):
-            store.delete("ririko_vps", default_server_id="ririko_vps")
+            store.delete("default_relay", default_server_id="default_relay")
             
         # Delete server
         store.delete(new_srv["server_id"])

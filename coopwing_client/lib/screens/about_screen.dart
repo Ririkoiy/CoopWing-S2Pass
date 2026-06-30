@@ -64,7 +64,18 @@ class _AboutScreenState extends State<AboutScreen> {
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
                       const SizedBox(height: 8),
-                      Text(loc.get('app_subtitle')),
+                      Text(
+                        loc.get('app_subtitle'),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontFamily: 'Microsoft YaHei UI',
+                          fontFamilyFallback: [
+                            'Microsoft YaHei',
+                            'Segoe UI',
+                            'Arial',
+                          ],
+                        ),
+                      ),
                       const SizedBox(height: 8),
                       Text(loc.get('bundle_preview_summary')),
                       const SizedBox(height: 4),

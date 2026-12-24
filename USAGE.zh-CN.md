@@ -1,4 +1,4 @@
-# Co-opWinG v0.6 Preview 使用说明
+# Co-opWinG v0.6.1 Preview 使用说明
 
 本说明适用于公开预览版。Co-opWinG 仍是实验性工具，不保证兼容所有游戏或网络环境。
 

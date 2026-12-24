@@ -1,4 +1,7 @@
+import 'desktop.dart';
 import 'package:flutter/material.dart';
+
+import '../design/concentric.dart';
 
 import '../models/app_event.dart';
 import '../services/localization.dart';
@@ -21,42 +24,33 @@ class AppLogPanel extends StatelessWidget {
         })
         .join('\n');
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.terminal, size: 18),
-                const SizedBox(width: 8),
-                Text(
-                  compact
-                      ? Localization().get('developer_console')
-                      : Localization().get('mock_event_log'),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Container(
-              height: compact ? 180 : 300,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  lines.isEmpty ? Localization().get('no_mock_events') : lines,
-                  style: const TextStyle(fontFamily: 'monospace', height: 1.35),
-                ),
-              ),
-            ),
-          ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DesktopSectionHeading(
+          Localization().get(compact ? 'developer_console' : 'mock_event_log'),
+          icon: Icons.terminal_rounded,
         ),
-      ),
+        const SizedBox(height: 12),
+        Container(
+          height: compact ? 180 : 300,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: Concentric.wellRadius,
+          ),
+          child: SingleChildScrollView(
+            child: SelectableText(
+              lines.isEmpty ? Localization().get('no_mock_events') : lines,
+              style: const TextStyle(
+                fontFamily: Concentric.mono,
+                fontFamilyFallback: const ['Consolas', ...Concentric.fallbacks],
+                height: 1.35,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

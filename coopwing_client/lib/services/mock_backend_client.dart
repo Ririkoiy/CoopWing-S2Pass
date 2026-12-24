@@ -42,7 +42,7 @@ class MockBackendClient implements BackendClient {
     'COOPWING_DEFAULT_RELAY_HOST',
     defaultValue: 'relay.example.invalid',
   );
-  static const previewVersion = '0.6.0-preview';
+  static const previewVersion = '0.6.1-preview';
   static const defaultBackendApiPort = 21520;
 
   final StreamController<AppEvent> _events =

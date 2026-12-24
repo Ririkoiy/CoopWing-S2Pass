@@ -52,7 +52,10 @@ class Win32Window {
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
 
-  // Return a RECT representing the bounds of the current client area.
+  // Opacity of the modal barrier drawn by Flutter below the caption.
+  void SetCaptionShade(int alpha);
+
+  // Return the Flutter viewport below the native drag and caption area.
   RECT GetClientArea();
 
  protected:
@@ -88,7 +91,12 @@ class Win32Window {
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
   // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  void UpdateTheme(HWND window);
+  bool UpdateCaptionColors(HWND window);
+  int caption_shade_ = 0;
+
+  void UpdateCaption(HWND window);
+  int caption_height_ = 0;
 
   bool quit_on_close_ = false;
 

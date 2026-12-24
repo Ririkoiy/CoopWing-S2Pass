@@ -323,11 +323,22 @@ class NicManagedState {
   final List<String> commandsExecuted;
 
   bool get hasManagedChanges =>
-      managedSecondary != null || managedCoexistence != null;
+      managedSecondary != null || managedCoexistence?.changedByUs == true;
 
   factory NicManagedState.fromJson(Map<String, Object?> json) {
+    // Both keys are present even when the backend has nothing to restore.
+    // A truncated response must never authorize an unattended close.
+    for (final key in ['managed_secondary', 'managed_coexistence']) {
+      if (!json.containsKey(key) || (json[key] != null && json[key] is! Map)) {
+        throw const FormatException('Invalid NIC managed state');
+      }
+    }
     final secondary = _map(json['managed_secondary']);
     final coexistence = _map(json['managed_coexistence']);
+    if (coexistence != null &&
+        coexistence['coexistence_changed_by_us'] is! bool) {
+      throw const FormatException('Missing NIC ownership');
+    }
     return NicManagedState(
       schemaVersion: _string(json['schema_version']) ?? '0.5-C4b',
       managedSecondary: secondary == null

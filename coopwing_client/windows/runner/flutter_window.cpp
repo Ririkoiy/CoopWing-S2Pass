@@ -33,6 +33,16 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<
                  flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() == "setCaptionShade") {
+          const auto* alpha = std::get_if<int32_t>(call.arguments());
+          if (alpha) {
+            SetCaptionShade(*alpha);
+            result->Success();
+          } else {
+            result->Error("invalid_alpha", "Expected an integer opacity");
+          }
+          return;
+        }
         if (call.method_name() == "closeNow") {
           allow_close_ = true;
           result->Success();

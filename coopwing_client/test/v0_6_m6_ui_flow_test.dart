@@ -298,11 +298,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.expand_more));
     await tester.pumpAndSettle();
 
-    await completeBothScans(
-      tester,
-      launchLabel: '已启动游戏',
-      roomLabel: '已开启房间',
-    );
+    await completeBothScans(tester, launchLabel: '已启动游戏', roomLabel: '已开启房间');
 
     await tester.ensureVisible(
       find.byKey(const Key('generate_suggestion_g_test')),
@@ -581,7 +577,11 @@ void main() {
     expect(find.text('Step 2 complete: post-room scan'), findsOneWidget);
 
     // Verify error feedback is displayed
-    expect(find.textContaining('Apply failed backend error'), findsOneWidget);
+    expect(
+      find.textContaining('Could not apply the recommended profile'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Apply failed backend error'), findsNothing);
   });
 
   testWidgets('advanced_diagnostics_collapsed_by_default_test', (

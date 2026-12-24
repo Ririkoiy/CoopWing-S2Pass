@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../design/concentric.dart';
+
 import '../models/game_profile.dart';
 import '../services/localization.dart';
 import 'status_chip.dart';
@@ -32,7 +34,7 @@ class GameCard extends StatelessWidget {
       child: InkWell(
         onTap: onOpen,
         child: Padding(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -44,7 +46,7 @@ class GameCard extends StatelessWidget {
                     height: 42,
                     decoration: BoxDecoration(
                       color: Theme.of(context).colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: Concentric.wellRadius,
                     ),
                     child: const Icon(Icons.sports_esports),
                   ),
@@ -64,7 +66,11 @@ class GameCard extends StatelessWidget {
                           spacing: 8,
                           runSpacing: 8,
                           children: [
-                            _ModeBadge(label: Localization().get('adapter_type_${profile.adapterType.backendValue}')),
+                            _ModeBadge(
+                              label: Localization().get(
+                                'adapter_type_${profile.adapterType.backendValue}',
+                              ),
+                            ),
                             StatusChip.profile(profile.status),
                           ],
                         ),

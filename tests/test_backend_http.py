@@ -133,7 +133,7 @@ class TestHealthEndpoint(HTTPTestBase):
 
     def test_health_version(self):
         _, data = self.req("GET", "/health")
-        self.assertEqual(data["version"], "0.6.0")
+        self.assertEqual(data["version"], "0.6.1")
 
     def test_health_uptime(self):
         _, data = self.req("GET", "/health")

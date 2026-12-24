@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import '../widgets/desktop_dialog.dart';
+
+import '../design/concentric.dart';
 
 import '../models/backend_api_models.dart';
 import '../models/game_profile.dart';
@@ -10,6 +13,7 @@ import '../services/backend_client.dart';
 import '../services/localization.dart';
 import '../services/mock_backend_client.dart';
 import '../widgets/content_column_page.dart';
+import '../widgets/desktop.dart';
 
 @visibleForTesting
 bool disableDesktopDropForTesting = false;
@@ -449,19 +453,39 @@ class MyGamesScreen extends StatefulWidget {
     super.key,
     required this.client,
     this.onUsePortInRoomConnection,
+    this.onLibraryChanged,
   });
 
   final BackendClient client;
   final ValueChanged<RoomConnectionPrefill>? onUsePortInRoomConnection;
+  final ValueChanged<AsyncSnapshot<GameProfileList>>? onLibraryChanged;
 
   @override
-  State<MyGamesScreen> createState() => _MyGamesScreenState();
+  MyGamesScreenState createState() => MyGamesScreenState();
 }
 
-class _MyGamesScreenState extends State<MyGamesScreen> {
+class MyGamesScreenState extends State<MyGamesScreen> {
+  final _gameKeys = <String, GlobalKey>{};
+
+  void showGame(String gameId) {
+    if (!_games.any((game) => game.gameId == gameId)) return;
+    setState(() => _expandedGameIds.add(gameId));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = _gameKeys[gameId]?.currentContext;
+      if (target != null) Scrollable.ensureVisible(target);
+    });
+  }
+
+  void addGame() => _openAddGame();
+
+  void reloadLibrary() {
+    if (!_loading) _refresh();
+  }
+
   List<GameProfileDto> _games = [];
   bool _loading = true;
-  String? _error;
+  Object? _error;
   bool _draggingExecutable = false;
   bool _detectingRunningGames = false;
   bool _runningGamesChecked = false;
@@ -486,17 +510,29 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
   }
 
   Future<void> _refresh() async {
+    if (!_loading) {
+      widget.onLibraryChanged?.call(const AsyncSnapshot.waiting());
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
+    AsyncSnapshot<GameProfileList> result;
     try {
-      _games = await widget.client.listGames();
+      final games = await widget.client.listGames();
+      if (!mounted) return;
+      _games = games;
+      result = AsyncSnapshot.withData(ConnectionState.done, games);
     } catch (e) {
-      _error = e.toString();
+      if (!mounted) return;
+      _error = e;
       _games = [];
+      result = AsyncSnapshot.withError(ConnectionState.done, e);
     }
-    if (mounted) setState(() => _loading = false);
+    final ids = _games.map((game) => game.gameId).toSet();
+    _gameKeys.removeWhere((id, _) => !ids.contains(id));
+    setState(() => _loading = false);
+    widget.onLibraryChanged?.call(result);
   }
 
   String _candidateKey(PortCandidateDto c) => '${c.protocol}:${c.port}';
@@ -539,8 +575,8 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
     } catch (e) {
       setState(
         () => _error = e is BackendError && e.code == 'BACKEND_TIMEOUT'
-            ? Localization().get('portScanTimeoutMessage')
-            : e.toString(),
+            ? 'portScanTimeoutMessage'
+            : e,
       );
     } finally {
       setState(() {
@@ -565,7 +601,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
         _suggestionsByGame[game.gameId] = suggestion;
       });
     } catch (e) {
-      setState(() => _error = e.toString());
+      setState(() => _error = e);
     } finally {
       setState(() {
         _suggestingByGame[game.gameId] = false;
@@ -591,7 +627,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       setState(() {
         _runningGames = [];
         _runningGamesChecked = true;
-        _error = e.toString();
+        _error = e;
       });
     } finally {
       if (mounted) {
@@ -603,7 +639,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
   Future<void> _useRunningGame(RunningGameCandidateDto candidate) async {
     final exe = cleanExecutablePathInput(candidate.exe);
     if (exe.isEmpty || !isExeExecutablePath(exe) || !File(exe).existsSync()) {
-      setState(() => _error = Localization().get('detectedExecutableMissing'));
+      setState(() => _error = 'detectedExecutableMissing');
       return;
     }
     setState(() => _error = null);
@@ -640,8 +676,8 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       if (!mounted) return;
       setState(
         () => _error = e is BackendError && e.code == 'BACKEND_TIMEOUT'
-            ? Localization().get('portScanTimeoutMessage')
-            : e.toString(),
+            ? 'portScanTimeoutMessage'
+            : e,
       );
     } finally {
       if (mounted) {
@@ -674,7 +710,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = e);
     } finally {
       if (mounted) {
         setState(() => _directSuggestingByCandidate[key] = false);
@@ -791,42 +827,31 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(loc.get('applyRecommendedProfileConfirmTitle')),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(loc.get('applyRecommendedProfileConfirmBody')),
+      builder: (ctx) => DesktopConfirmation(
+        title: loc.get('applyRecommendedProfileConfirmTitle'),
+        confirmLabel: loc.get('applyRecommendedProfile'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(loc.get('applyRecommendedProfileConfirmBody')),
+            const SizedBox(height: 12),
+            if (tcpPorts.isNotEmpty)
+              Text('${loc.get('tcp_ports')}: ${tcpPorts.join(', ')}'),
+            if (udpPorts.isNotEmpty)
+              Text('${loc.get('udp_ports')}: ${udpPorts.join(', ')}'),
+            if (isSteamProfile) ...[
               const SizedBox(height: 12),
-              if (tcpPorts.isNotEmpty)
-                Text('${loc.get('tcp_ports')}: ${tcpPorts.join(', ')}'),
-              if (udpPorts.isNotEmpty)
-                Text('${loc.get('udp_ports')}: ${udpPorts.join(', ')}'),
-              if (isSteamProfile) ...[
-                const SizedBox(height: 12),
-                Text(
-                  loc.get('steamP2pMayNotConvertWarning'),
-                  style: TextStyle(
-                    color: Theme.of(ctx).colorScheme.error,
-                    fontWeight: FontWeight.bold,
-                  ),
+              Text(
+                loc.get('steamP2pMayNotConvertWarning'),
+                style: TextStyle(
+                  color: Theme.of(ctx).colorScheme.error,
+                  fontWeight: FontWeight.bold,
                 ),
-              ],
+              ),
             ],
-          ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(loc.get('cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(loc.get('applyRecommendedProfile')),
-          ),
-        ],
       ),
     );
 
@@ -846,7 +871,8 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
         });
         await _refresh();
       } catch (e) {
-        setState(() => _error = e.toString());
+        if (mounted)
+          setState(() => _error = e is BackendError ? e : 'noticeApplyFailed');
       }
     }
   }
@@ -874,29 +900,30 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
     final loc = Localization();
     final theme = Theme.of(context);
     final content = AnimatedContainer(
-      duration: const Duration(milliseconds: 120),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
+      duration: Concentric.transition,
+      foregroundDecoration: BoxDecoration(
         border: Border.all(
           color: _draggingExecutable
               ? theme.colorScheme.primary
               : Colors.transparent,
           width: 1.5,
         ),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildHeader(loc, theme),
-          const SizedBox(height: 10),
+          DesktopPageHeader(
+            title: loc.get('my_games'),
+            subtitle: loc.get('my_games_desc'),
+          ),
           _buildRunningGamesControls(loc, theme),
           if (_runningGamesChecked || _runningGames.isNotEmpty) ...[
             const SizedBox(height: 12),
             _buildRunningGamesPanel(loc, theme),
           ],
-          const SizedBox(height: 18),
-          if (_error != null) _MessageBanner(message: _error!, isError: true),
+          const SizedBox(height: 16),
+          if (_error != null) DesktopNotice(systemMessage(_error!)),
           if (_loading)
             const Center(
               child: Padding(
@@ -907,35 +934,20 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
           else if (_games.isEmpty)
             _buildEmptyState(loc, theme)
           else
-            ..._games.map((g) => _buildGameCard(g, loc, theme)),
+            DesktopGroup(
+              children: [
+                for (final game in _games) _buildGameRow(game, loc, theme),
+              ],
+            ),
           const SizedBox(height: 24),
           Text(
             loc.get('port_detection_note'),
-            style: TextStyle(
-              fontSize: 12,
-              color: theme.colorScheme.onSurfaceVariant,
-              fontFamily: 'Microsoft YaHei UI',
-              fontFamilyFallback: const [
-                'Microsoft YaHei',
-                'Segoe UI',
-                'Arial',
-              ],
-            ),
+            style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 4),
           Text(
             loc.get('port_detection_no_mutate'),
-            style: TextStyle(
-              fontSize: 12,
-              color: theme.colorScheme.onSurfaceVariant,
-              fontStyle: FontStyle.italic,
-              fontFamily: 'Microsoft YaHei UI',
-              fontFamilyFallback: const [
-                'Microsoft YaHei',
-                'Segoe UI',
-                'Arial',
-              ],
-            ),
+            style: theme.textTheme.bodySmall,
           ),
         ],
       ),
@@ -953,47 +965,9 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
     );
   }
 
-  Widget _buildHeader(Localization loc, ThemeData theme) {
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                loc.get('my_games'),
-                style: theme.textTheme.headlineMedium?.copyWith(
-                  fontFamily: 'Microsoft YaHei UI',
-                  fontFamilyFallback: const [
-                    'Microsoft YaHei',
-                    'Segoe UI',
-                    'Arial',
-                  ],
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                loc.get('my_games_desc'),
-                style: TextStyle(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontFamily: 'Microsoft YaHei UI',
-                  fontFamilyFallback: const [
-                    'Microsoft YaHei',
-                    'Segoe UI',
-                    'Arial',
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildRunningGamesControls(Localization loc, ThemeData theme) {
     return Wrap(
-      spacing: 10,
+      spacing: 12,
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
@@ -1037,7 +1011,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           border: Border.all(color: scheme.outlineVariant),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: Concentric.wellRadius,
         ),
         child: Text(
           widget.client is MockBackendClient
@@ -1052,7 +1026,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1063,7 +1037,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
               fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           ..._runningGames.map(
             (candidate) => _buildRunningGameCandidate(candidate, loc, theme),
           ),
@@ -1096,7 +1070,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLowest,
         border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1165,7 +1139,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
             ],
           ),
           if (expanded) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _buildDirectScanPanel(candidate, loc, theme),
           ],
           const SizedBox(height: 8),
@@ -1196,7 +1170,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
         border: Border.all(color: scheme.outlineVariant),
       ),
       child: Column(
@@ -1243,7 +1217,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
             ),
           ],
           if (suggestion != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _buildDirectRecommendationCard(candidate, suggestion, loc, theme),
           ],
         ],
@@ -1293,14 +1267,16 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
               icon: launchDone
                   ? const Icon(
                       Icons.check_circle,
-                      color: Colors.green,
+                      color: Concentric.ok,
                       size: 16,
                     )
                   : const Icon(Icons.circle_outlined, size: 16),
               label: Text(loc.get('gameIsRunning')),
               style: OutlinedButton.styleFrom(
-                foregroundColor: launchDone ? Colors.green : null,
-                side: launchDone ? const BorderSide(color: Colors.green) : null,
+                foregroundColor: launchDone ? Concentric.ok : null,
+                side: launchDone
+                    ? const BorderSide(color: Concentric.ok)
+                    : null,
               ),
             ),
             stepLabel('②'),
@@ -1310,14 +1286,14 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
               icon: roomDone
                   ? const Icon(
                       Icons.check_circle,
-                      color: Colors.green,
+                      color: Concentric.ok,
                       size: 16,
                     )
                   : const Icon(Icons.circle_outlined, size: 16),
               label: Text(loc.get('roomIsOpen')),
               style: OutlinedButton.styleFrom(
-                foregroundColor: roomDone ? Colors.green : null,
-                side: roomDone ? const BorderSide(color: Colors.green) : null,
+                foregroundColor: roomDone ? Concentric.ok : null,
+                side: roomDone ? const BorderSide(color: Concentric.ok) : null,
               ),
             ),
           ],
@@ -1335,7 +1311,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
             loc.get('launchScanComplete'),
             style: const TextStyle(
               fontSize: 12,
-              color: Colors.green,
+              color: Concentric.ok,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -1345,7 +1321,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
             loc.get('roomScanComplete'),
             style: const TextStyle(
               fontSize: 12,
-              color: Colors.green,
+              color: Concentric.ok,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -1394,7 +1370,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         for (final section in sections) ...[section, const SizedBox(height: 8)],
       ],
     );
@@ -1473,16 +1449,16 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
   ) {
     final scheme = theme.colorScheme;
     final confidenceColor = range.confidence == 'high'
-        ? Colors.green
+        ? Concentric.ok
         : range.confidence == 'medium'
-        ? Colors.orange
-        : Colors.grey;
+        ? Concentric.warning
+        : Concentric.muted;
     final confidenceText = loc.get('confidence_${range.confidence}');
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: Concentric.controlRadius,
         border: Border.all(color: confidenceColor.withAlpha(120)),
       ),
       child: Row(
@@ -1494,12 +1470,12 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
               margin: const EdgeInsets.only(right: 6),
               decoration: BoxDecoration(
                 color: scheme.primary.withAlpha(40),
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: Concentric.microRadius,
               ),
               child: Text(
                 loc.get('newPortBadge'),
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 12,
                   fontWeight: FontWeight.bold,
                   color: scheme.primary,
                 ),
@@ -1509,7 +1485,8 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
           Text(
             range.label,
             style: const TextStyle(
-              fontFamily: 'monospace',
+              fontFamily: Concentric.mono,
+              fontFamilyFallback: const ['Consolas', ...Concentric.fallbacks],
               fontWeight: FontWeight.w600,
               fontSize: 12,
             ),
@@ -1517,7 +1494,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
           const SizedBox(width: 6),
           Text(
             '· $confidenceText',
-            style: TextStyle(fontSize: 11, color: confidenceColor),
+            style: TextStyle(fontSize: 12, color: confidenceColor),
           ),
         ],
       ),
@@ -1525,67 +1502,35 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
   }
 
   Widget _buildEmptyState(Localization loc, ThemeData theme) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 48),
-      child: Center(
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Concentric.well,
+        borderRadius: Concentric.wellRadius,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 16),
         child: Column(
           children: [
-            Icon(
+            const Icon(
               Icons.sports_esports_outlined,
-              size: 64,
-              color: theme.colorScheme.onSurfaceVariant.withAlpha(120),
+              size: 44,
+              color: Concentric.link,
             ),
             const SizedBox(height: 16),
-            Text(
-              loc.get('no_games_yet'),
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w700,
-                fontFamily: 'Microsoft YaHei UI',
-                fontFamilyFallback: const [
-                  'Microsoft YaHei',
-                  'Segoe UI',
-                  'Arial',
-                ],
-              ),
-            ),
+            Text(loc.get('no_games_yet'), style: theme.textTheme.titleMedium),
             const SizedBox(height: 8),
-            Text(
-              loc.get('no_games_yet_desc'),
-              style: TextStyle(
-                color: theme.colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-                fontFamily: 'Microsoft YaHei UI',
-                fontFamilyFallback: const [
-                  'Microsoft YaHei',
-                  'Segoe UI',
-                  'Arial',
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
+            Text(loc.get('no_games_yet_desc'), textAlign: TextAlign.center),
+            const SizedBox(height: 4),
             Text(
               loc.get('drag_exe_here'),
-              style: TextStyle(
-                fontSize: 13,
-                color: theme.colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-                fontFamily: 'Microsoft YaHei UI',
-                fontFamilyFallback: const [
-                  'Microsoft YaHei',
-                  'Segoe UI',
-                  'Arial',
-                ],
-              ),
+              style: theme.textTheme.bodySmall,
+              textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             OutlinedButton.icon(
               onPressed: _openAddGame,
               icon: const Icon(Icons.add),
-              label: Text(
-                loc.get('add_game'),
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
+              label: Text(loc.get('add_game')),
             ),
           ],
         ),
@@ -1593,33 +1538,20 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
     );
   }
 
-  // 鈹€鈹€ game card 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-
-  Widget _buildGameCard(
-    GameProfileDto game,
-    Localization loc,
-    ThemeData theme,
-  ) {
+  Widget _buildGameRow(GameProfileDto game, Localization loc, ThemeData theme) {
     final scheme = theme.colorScheme;
     final expanded = _expandedGameIds.contains(game.gameId);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
-      ),
+    return Padding(
+      key: _gameKeys.putIfAbsent(game.gameId, () => GlobalKey()),
+      padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(
         children: [
           ListTile(
-            leading: Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: scheme.primaryContainer,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(Icons.sports_esports),
+            leading: const Icon(
+              Icons.sports_esports_outlined,
+              size: 28,
+              color: Concentric.link,
             ),
             title: Text(
               game.displayName,
@@ -1634,8 +1566,12 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11,
-                    fontFamily: 'monospace',
+                    fontSize: 12,
+                    fontFamily: Concentric.mono,
+                    fontFamilyFallback: const [
+                      'Consolas',
+                      ...Concentric.fallbacks,
+                    ],
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
@@ -1684,9 +1620,9 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
         color: scheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: Concentric.microRadius,
       ),
-      child: Text(label, style: const TextStyle(fontSize: 10)),
+      child: Text(label, style: const TextStyle(fontSize: 12)),
     );
   }
 
@@ -1777,10 +1713,10 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
             ...game.candidatePorts.map((c) {
               final key = _candidateKey(c);
               final confidenceColor = c.confidence == 'high'
-                  ? Colors.green
+                  ? Concentric.ok
                   : c.confidence == 'medium'
-                  ? Colors.orange
-                  : Colors.grey;
+                  ? Concentric.warning
+                  : Concentric.muted;
               return CheckboxListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
@@ -1801,14 +1737,14 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: c.protocol == 'tcp'
-                            ? Colors.blue.withAlpha(30)
-                            : Colors.purple.withAlpha(30),
-                        borderRadius: BorderRadius.circular(3),
+                            ? Concentric.tint(Concentric.live)
+                            : Concentric.track,
+                        borderRadius: Concentric.microRadius,
                       ),
                       child: Text(
                         c.protocol.toUpperCase(),
                         style: const TextStyle(
-                          fontSize: 10,
+                          fontSize: 12,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
@@ -1816,7 +1752,13 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
                     const SizedBox(width: 8),
                     Text(
                       ':${c.port}',
-                      style: const TextStyle(fontFamily: 'monospace'),
+                      style: const TextStyle(
+                        fontFamily: Concentric.mono,
+                        fontFamilyFallback: const [
+                          'Consolas',
+                          ...Concentric.fallbacks,
+                        ],
+                      ),
                     ),
                     const SizedBox(width: 8),
                     Container(
@@ -1826,11 +1768,11 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: confidenceColor.withAlpha(30),
-                        borderRadius: BorderRadius.circular(3),
+                        borderRadius: Concentric.microRadius,
                       ),
                       child: Text(
                         '${loc.get('confidence_${c.confidence}')} (${c.confidence})',
-                        style: TextStyle(fontSize: 10, color: confidenceColor),
+                        style: TextStyle(fontSize: 12, color: confidenceColor),
                       ),
                     ),
                   ],
@@ -1839,11 +1781,11 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
                   c.reason,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11),
+                  style: const TextStyle(fontSize: 12),
                 ),
               );
             }),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             FilledButton.icon(
               onPressed: () => _confirmSelected(game.gameId),
               icon: const Icon(Icons.check, size: 18),
@@ -1863,11 +1805,11 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
               icon: const Icon(
                 Icons.delete_outline,
                 size: 18,
-                color: Colors.red,
+                color: Concentric.danger,
               ),
               label: Text(
                 loc.get('delete_game'),
-                style: const TextStyle(color: Colors.red),
+                style: const TextStyle(color: Concentric.danger),
               ),
             ),
           ),
@@ -1886,14 +1828,14 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
         initialExecutablePath: executablePath,
       ),
     );
-    if (game != null) _refresh();
+    if (game != null && mounted) _refresh();
   }
 
   void _handlePageDrop(DropDoneDetails details) {
     setState(() => _draggingExecutable = false);
     final draft = _draftFromDroppedFiles(details.files);
     if (draft == null) {
-      setState(() => _error = Localization().get('invalid_exe_path'));
+      setState(() => _error = 'invalid_exe_path');
       return;
     }
     setState(() => _error = null);
@@ -1922,30 +1864,14 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       );
       _selectedCandidateKeys.clear();
     } catch (e) {
-      setState(() => _error = e.toString());
+      setState(() => _error = e);
     }
     _refresh();
   }
 
   Future<void> _deleteGame(String gameId, String name) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('${Localization().get('delete_game')}: $name'),
-        content: Text('${Localization().get('delete_game')} "$name"?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(Localization().get('cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(Localization().get('delete_game')),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) {
+    final ok = await confirmGameRemoval(context, name);
+    if (ok && mounted) {
       try {
         await widget.client.deleteGame(gameId);
         setState(() {
@@ -1974,7 +1900,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
           await _refresh();
           return;
         }
-        setState(() => _error = e.toString());
+        setState(() => _error = e);
       }
     }
   }
@@ -2028,11 +1954,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
 
     return Card(
       key: Key('suggestion_card_${game.gameId}'),
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
-      ),
+      color: Colors.transparent,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -2088,15 +2010,15 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.amber.shade50,
-                  border: Border.all(color: Colors.amber.shade200),
-                  borderRadius: BorderRadius.circular(4),
+                  color: Concentric.tint(Concentric.warning),
+                  border: Border.all(color: const Color(0xFFFFE9A8)),
+                  borderRadius: Concentric.microRadius,
                 ),
                 child: Row(
                   children: [
                     const Icon(
                       Icons.warning_amber_rounded,
-                      color: Colors.orange,
+                      color: Concentric.warning,
                       size: 18,
                     ),
                     const SizedBox(width: 8),
@@ -2105,7 +2027,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
                         primaryWarning,
                         style: const TextStyle(
                           fontSize: 12,
-                          color: Colors.black87,
+                          color: Concentric.ink,
                         ),
                       ),
                     ),
@@ -2220,11 +2142,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       key: Key(
         'direct_suggestion_card_${_runningCandidateWidgetKey(candidate)}',
       ),
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
-      ),
+      color: Colors.transparent,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -2338,7 +2256,7 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
         border: Border.all(color: theme.colorScheme.outlineVariant),
       ),
       child: Wrap(
@@ -2386,7 +2304,11 @@ class _MyGamesScreenState extends State<MyGamesScreen> {
   }) {
     final valueText = SelectableText(
       value,
-      style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+      style: const TextStyle(
+        fontFamily: Concentric.mono,
+        fontFamilyFallback: const ['Consolas', ...Concentric.fallbacks],
+        fontSize: 12,
+      ),
     );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -2460,7 +2382,7 @@ class _AddGameFormState extends State<AddGameForm> {
   final _argsCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   bool _busy = false;
-  String? _error;
+  Object? _error;
   String? _lastAutoName;
   String? _lastAutoWorkDir;
 
@@ -2494,7 +2416,7 @@ class _AddGameFormState extends State<AddGameForm> {
     final draft = executablePathDraftFromPath(path);
     if (draft == null) {
       if (showErrors) {
-        setState(() => _error = Localization().get('invalid_exe_path'));
+        setState(() => _error = 'invalid_exe_path');
       }
       return;
     }
@@ -2526,7 +2448,7 @@ class _AddGameFormState extends State<AddGameForm> {
   void _handleDialogDrop(DropDoneDetails details) {
     final draft = _draftFromDroppedFiles(details.files);
     if (draft == null) {
-      setState(() => _error = Localization().get('invalid_exe_path'));
+      setState(() => _error = 'invalid_exe_path');
       return;
     }
     setState(() {
@@ -2558,7 +2480,7 @@ class _AddGameFormState extends State<AddGameForm> {
       );
       if (mounted) Navigator.of(context).pop(game);
     } catch (e) {
-      setState(() => _error = e.toString());
+      setState(() => _error = e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2570,36 +2492,18 @@ class _AddGameFormState extends State<AddGameForm> {
     final dialogBody = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 580),
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: Concentric.dialogPadding,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      loc.get('add_game'),
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: loc.get('close'),
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
+              DesktopDialogHeader(loc.get('add_game'), autofocusClose: false),
               TextField(
                 controller: _nameCtrl,
-                decoration: InputDecoration(
-                  labelText: loc.get('game_name'),
-                  border: const OutlineInputBorder(),
-                ),
+                decoration: InputDecoration(labelText: loc.get('game_name')),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               TextField(
                 controller: _pathCtrl,
                 onChanged: (_) => _applyExecutablePath(),
@@ -2607,7 +2511,7 @@ class _AddGameFormState extends State<AddGameForm> {
                   labelText: loc.get('executable_path'),
                   hintText: r'C:\Games\MyGame\MyGame.exe',
                   helperText: loc.get('manual_exe_path'),
-                  border: const OutlineInputBorder(),
+
                   suffixIcon: TextButton(
                     onPressed: () => _applyExecutablePath(showErrors: true),
                     child: Text(loc.get('apply_exe_path')),
@@ -2622,40 +2526,35 @@ class _AddGameFormState extends State<AddGameForm> {
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               TextField(
                 controller: _workDirCtrl,
                 decoration: InputDecoration(
                   labelText: loc.get('working_directory'),
-                  border: const OutlineInputBorder(),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               TextField(
                 controller: _argsCtrl,
-                decoration: InputDecoration(
-                  labelText: loc.get('launch_args'),
-                  border: const OutlineInputBorder(),
-                ),
+                decoration: InputDecoration(labelText: loc.get('launch_args')),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               TextField(
                 controller: _notesCtrl,
                 maxLines: 2,
-                decoration: InputDecoration(
-                  labelText: loc.get('notes'),
-                  border: const OutlineInputBorder(),
-                ),
+                decoration: InputDecoration(labelText: loc.get('notes')),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
-                _MessageBanner(message: _error!, isError: true),
+                DesktopNotice(systemMessage(_error!)),
               ],
               const SizedBox(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                runSpacing: 8,
                 children: [
                   TextButton(
+                    autofocus: true,
                     onPressed: _busy ? null : () => Navigator.of(context).pop(),
                     child: Text(loc.get('cancel')),
                   ),
@@ -2684,45 +2583,3 @@ class _AddGameFormState extends State<AddGameForm> {
 }
 
 // 鈹€鈹€ shared widgets 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-
-class _MessageBanner extends StatelessWidget {
-  const _MessageBanner({required this.message, this.isError = false});
-  final String message;
-  final bool isError;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isError
-            ? scheme.errorContainer.withAlpha(120)
-            : scheme.primaryContainer.withAlpha(120),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            isError ? Icons.error_outline : Icons.info_outline,
-            size: 18,
-            color: isError ? scheme.error : scheme.primary,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              message,
-              style: TextStyle(
-                fontSize: 13,
-                color: isError
-                    ? scheme.onErrorContainer
-                    : scheme.onPrimaryContainer,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}

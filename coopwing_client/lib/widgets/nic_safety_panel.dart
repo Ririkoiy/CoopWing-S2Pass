@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import '../widgets/desktop_dialog.dart';
+
+import '../design/concentric.dart';
 
 import '../models/backend_api_models.dart';
 import '../models/nic_api_models.dart';
@@ -32,7 +35,7 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
   NicEnableCoexistenceResult? _coexResult;
   NicRestoreManagedResult? _restoreResult;
   String? _selectedAdapterGuid;
-  String? _error;
+  Object? _error;
   String? _staleWarning;
   bool _crossSubnetOverrideEnabled = false;
   bool _refreshing = false;
@@ -47,13 +50,13 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
   bool get _operationInProgress =>
       _previewing || _adding || _enablingCoex || _restoring;
 
-  String _operationError(BackendError error, String operation) {
-    if (error.code == 'BACKEND_TIMEOUT') {
+  String _errorMessage(Object error) {
+    if (error case (BackendError(code: 'BACKEND_TIMEOUT'), String operation)) {
       return _nicText('nicSafetyOperationTimeout', <String, String>{
-        'operation': operation,
+        'operation': _nicText(operation),
       });
     }
-    return '${error.code}: ${error.message}';
+    return systemMessage(error is (BackendError, String) ? error.$1 : error);
   }
 
   @override
@@ -125,17 +128,17 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
       if (mounted) {
         setState(() {
           if (error.code == 'BACKEND_TIMEOUT' && _observed != null) {
-            _staleWarning = _nicText('nicSafetyStaleStateWarning');
+            _staleWarning = 'nicSafetyStaleStateWarning';
           } else {
             _error = error.code == 'BACKEND_TIMEOUT'
-                ? _nicText('nicSafetyStateTimeout')
-                : '${error.code}: ${error.message}';
+                ? 'nicSafetyStateTimeout'
+                : error;
           }
         });
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error.toString());
+        setState(() => _error = error);
       }
     } finally {
       if (mounted) {
@@ -153,16 +156,16 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
     final prefixText = _prefixController.text.trim();
     final prefix = prefixText.isEmpty ? null : int.tryParse(prefixText);
     if (guid == null || guid.isEmpty) {
-      setState(() => _error = _nicText('nicSafetySelectAdapter'));
+      setState(() => _error = 'nicSafetySelectAdapter');
       return;
     }
     if (candidate.isEmpty) {
-      setState(() => _error = _nicText('nicSafetyCandidateRequired'));
+      setState(() => _error = 'nicSafetyCandidateRequired');
       return;
     }
     if (prefixText.isNotEmpty &&
         (prefix == null || prefix < 0 || prefix > 32)) {
-      setState(() => _error = _nicText('nicSafetyPrefixInvalid'));
+      setState(() => _error = 'nicSafetyPrefixInvalid');
       return;
     }
 
@@ -185,11 +188,11 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
       }
     } on BackendError catch (error) {
       if (mounted) {
-        setState(() => _error = '${error.code}: ${error.message}');
+        setState(() => _error = error);
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error.toString());
+        setState(() => _error = error);
       }
     } finally {
       if (mounted) {
@@ -241,66 +244,57 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        key: const Key('nic-add-confirm-dialog'),
-        title: Text(_nicText('nicSafetyConfirmAddTitle')),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(_nicText('nicSafetyConfirmAddDescription')),
-              const SizedBox(height: 10),
-              _ConfirmLine(
-                label: _nicText('nicSafetyAdapter'),
-                value: adapter.displayName,
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyAdapterGuid'),
-                value: guid,
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyPrimaryIpv4'),
-                value: adapter.primaryIpv4 == null
-                    ? _nicText('nicSafetyUnknown')
-                    : '${adapter.primaryIpv4}/'
-                          '${adapter.primaryPrefixLength ?? _nicText('nicSafetyUnknown')}',
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyCandidateIp'),
-                value: candidate,
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyPrefixLength'),
-                value: '${prefix ?? adapter.primaryPrefixLength ?? 24}',
-              ),
-              const _ConfirmLine(label: 'SkipAsSource', value: 'True'),
-              const SizedBox(height: 10),
-              Text(
-                _nicText('nicSafetyWillNotModifyTitle'),
-                style: Theme.of(dialogContext).textTheme.titleSmall,
-              ),
-              Text(_nicText('nicSafetyNoDefaultRoute')),
-              Text(_nicText('nicSafetyNoPrimaryIpv4')),
-              Text(_nicText('nicSafetyNoDhcpState')),
-              Text(_nicText('nicSafetyNoCoexistenceDuringAdd')),
-              const SizedBox(height: 6),
-              Text(_nicText('nicSafetyAddRestoreSeparate')),
-            ],
-          ),
+      builder: (dialogContext) => DesktopConfirmation(
+        dialogKey: const Key('nic-add-confirm-dialog'),
+        cancelKey: const Key('nic-add-cancel-button'),
+        confirmKey: const Key('nic-add-confirm-button'),
+        confirmLabel: _nicText('nicSafetyConfirmAdd'),
+        icon: Icons.warning_amber_rounded,
+        danger: true,
+        title: _nicText('nicSafetyConfirmAddTitle'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_nicText('nicSafetyConfirmAddDescription')),
+            const SizedBox(height: 12),
+            _ConfirmLine(
+              label: _nicText('nicSafetyAdapter'),
+              value: adapter.displayName,
+            ),
+            _ConfirmLine(label: _nicText('nicSafetyAdapterGuid'), value: guid),
+            _ConfirmLine(
+              label: _nicText('nicSafetyPrimaryIpv4'),
+              value: adapter.primaryIpv4 == null
+                  ? _nicText('nicSafetyUnknown')
+                  : '${adapter.primaryIpv4}/'
+                        '${adapter.primaryPrefixLength ?? _nicText('nicSafetyUnknown')}',
+            ),
+            _ConfirmLine(
+              label: _nicText('nicSafetyCandidateIp'),
+              value: candidate,
+            ),
+            _ConfirmLine(
+              label: _nicText('nicSafetyPrefixLength'),
+              value: '${prefix ?? adapter.primaryPrefixLength ?? 24}',
+            ),
+            _ConfirmLine(
+              label: 'SkipAsSource',
+              value: _nicText('skipSourceTrue'),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              _nicText('nicSafetyWillNotModifyTitle'),
+              style: Theme.of(dialogContext).textTheme.titleSmall,
+            ),
+            Text(_nicText('nicSafetyNoDefaultRoute')),
+            Text(_nicText('nicSafetyNoPrimaryIpv4')),
+            Text(_nicText('nicSafetyNoDhcpState')),
+            Text(_nicText('nicSafetyNoCoexistenceDuringAdd')),
+            const SizedBox(height: 6),
+            Text(_nicText('nicSafetyAddRestoreSeparate')),
+          ],
         ),
-        actions: [
-          TextButton(
-            key: const Key('nic-add-cancel-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(Localization().get('cancel')),
-          ),
-          FilledButton(
-            key: const Key('nic-add-confirm-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(_nicText('nicSafetyConfirmAdd')),
-          ),
-        ],
       ),
     );
 
@@ -333,16 +327,11 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
       }
     } on BackendError catch (error) {
       if (mounted) {
-        setState(
-          () => _error = _operationError(
-            error,
-            _nicText('nicSafetyOperationAddSecondary'),
-          ),
-        );
+        setState(() => _error = (error, 'nicSafetyOperationAddSecondary'));
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error.toString());
+        setState(() => _error = error);
       }
     } finally {
       if (mounted) {
@@ -369,70 +358,58 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        key: const Key('nic-coex-confirm-dialog'),
-        title: Text(_nicText('nicSafetyEnableCoexistence')),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(_nicText('nicSafetyConfirmCoexistenceDescription')),
-              const SizedBox(height: 10),
-              _ConfirmLine(
-                label: _nicText('nicSafetyAdapter'),
-                value: adapter.displayName,
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyAdapterGuid'),
-                value: guid,
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyInterfaceIndex'),
-                value:
-                    '${adapter.interfaceIndex ?? _nicText('nicSafetyUnknown')}',
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyPrimaryIpv4'),
-                value: adapter.primaryIpv4 == null
-                    ? _nicText('nicSafetyUnknown')
-                    : '${adapter.primaryIpv4}/'
-                          '${adapter.primaryPrefixLength ?? _nicText('nicSafetyUnknown')}',
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyCurrentCoexistenceState'),
-                value: adapter.dhcpstaticipcoexistenceState,
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyCommandScope'),
-                value: _nicText('nicSafetyCommandScopeActive'),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _nicText('nicSafetyWillNotModifyTitle'),
-                style: Theme.of(dialogContext).textTheme.titleSmall,
-              ),
-              Text(_nicText('nicSafetyNoDefaultRoute')),
-              Text(_nicText('nicSafetyNoPrimaryIpv4')),
-              Text(_nicText('nicSafetyNoDhcpState')),
-              Text(_nicText('nicSafetyNoAddSecondary')),
-              Text(_nicText('nicSafetyNoRemoveSecondary')),
-              Text(_nicText('nicSafetyNoRestore')),
-            ],
-          ),
+      builder: (dialogContext) => DesktopConfirmation(
+        dialogKey: const Key('nic-coex-confirm-dialog'),
+        cancelKey: const Key('nic-coex-cancel-button'),
+        confirmKey: const Key('nic-coex-confirm-button'),
+        confirmLabel: _nicText('nicSafetyEnableCoexistenceShort'),
+        icon: Icons.warning_amber_rounded,
+        danger: true,
+        title: _nicText('nicSafetyEnableCoexistence'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_nicText('nicSafetyConfirmCoexistenceDescription')),
+            const SizedBox(height: 12),
+            _ConfirmLine(
+              label: _nicText('nicSafetyAdapter'),
+              value: adapter.displayName,
+            ),
+            _ConfirmLine(label: _nicText('nicSafetyAdapterGuid'), value: guid),
+            _ConfirmLine(
+              label: _nicText('nicSafetyInterfaceIndex'),
+              value:
+                  '${adapter.interfaceIndex ?? _nicText('nicSafetyUnknown')}',
+            ),
+            _ConfirmLine(
+              label: _nicText('nicSafetyPrimaryIpv4'),
+              value: adapter.primaryIpv4 == null
+                  ? _nicText('nicSafetyUnknown')
+                  : '${adapter.primaryIpv4}/'
+                        '${adapter.primaryPrefixLength ?? _nicText('nicSafetyUnknown')}',
+            ),
+            _ConfirmLine(
+              label: _nicText('nicSafetyCurrentCoexistenceState'),
+              value: _nicText('stateDisabled'),
+            ),
+            _ConfirmLine(
+              label: _nicText('nicSafetyCommandScope'),
+              value: _nicText('nicSafetyCommandScopeActive'),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              _nicText('nicSafetyWillNotModifyTitle'),
+              style: Theme.of(dialogContext).textTheme.titleSmall,
+            ),
+            Text(_nicText('nicSafetyNoDefaultRoute')),
+            Text(_nicText('nicSafetyNoPrimaryIpv4')),
+            Text(_nicText('nicSafetyNoDhcpState')),
+            Text(_nicText('nicSafetyNoAddSecondary')),
+            Text(_nicText('nicSafetyNoRemoveSecondary')),
+            Text(_nicText('nicSafetyNoRestore')),
+          ],
         ),
-        actions: [
-          TextButton(
-            key: const Key('nic-coex-cancel-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(Localization().get('cancel')),
-          ),
-          FilledButton(
-            key: const Key('nic-coex-confirm-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(_nicText('nicSafetyEnableCoexistenceShort')),
-          ),
-        ],
       ),
     );
 
@@ -465,16 +442,11 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
       }
     } on BackendError catch (error) {
       if (mounted) {
-        setState(
-          () => _error = _operationError(
-            error,
-            _nicText('nicSafetyOperationEnableCoexistence'),
-          ),
-        );
+        setState(() => _error = (error, 'nicSafetyOperationEnableCoexistence'));
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error.toString());
+        setState(() => _error = error);
       }
     } finally {
       if (mounted) {
@@ -519,11 +491,7 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
             icon: const Icon(Icons.lan_outlined),
             label: Text(
               _nicText('nicSafetyEnableCoexistence'),
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                fontFamily: 'Microsoft YaHei UI',
-                fontFamilyFallback: ['Microsoft YaHei', 'Segoe UI', 'Arial'],
-              ),
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
         ] else ...[
@@ -539,15 +507,7 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
                 icon: const Icon(Icons.lan_outlined),
                 label: Text(
                   _nicText('nicSafetyEnableCoexistence'),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontFamily: 'Microsoft YaHei UI',
-                    fontFamilyFallback: [
-                      'Microsoft YaHei',
-                      'Segoe UI',
-                      'Arial',
-                    ],
-                  ),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
               const SizedBox(width: 12),
@@ -556,7 +516,7 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
           ),
         ],
         if (_coexResult != null) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _CoexResultDetails(result: _coexResult!),
         ],
       ],
@@ -565,7 +525,8 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
 
   bool get _hasManagedSecondary => _managedState.managedSecondary != null;
 
-  bool get _hasManagedCoexistence => _managedState.managedCoexistence != null;
+  bool get _hasManagedCoexistence =>
+      _managedState.managedCoexistence?.changedByUs == true;
 
   bool get _hasManagedMarker => _hasManagedSecondary || _hasManagedCoexistence;
 
@@ -603,67 +564,55 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        key: const Key('nic-restore-confirm-dialog'),
-        title: Text(_nicText('nicSafetyRestoreConfirmTitle')),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(_nicText('nicSafetyRestoreConfirmDescription')),
-              const SizedBox(height: 10),
+      builder: (dialogContext) => DesktopConfirmation(
+        dialogKey: const Key('nic-restore-confirm-dialog'),
+        cancelKey: const Key('nic-restore-cancel-button'),
+        confirmKey: const Key('nic-restore-confirm-button'),
+        confirmLabel: _nicText('nicSafetyRestoreManaged'),
+        icon: Icons.warning_amber_rounded,
+        danger: true,
+        title: _nicText('nicSafetyRestoreConfirmTitle'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_nicText('nicSafetyRestoreConfirmDescription')),
+            const SizedBox(height: 12),
+            _ConfirmLine(
+              label: _nicText('nicSafetyAdapter'),
+              value: adapter.displayName,
+            ),
+            _ConfirmLine(label: _nicText('nicSafetyAdapterGuid'), value: guid),
+            _ConfirmLine(
+              label: _nicText('nicSafetyInterfaceIndex'),
+              value:
+                  '${adapter.interfaceIndex ?? _nicText('nicSafetyUnknown')}',
+            ),
+            if (managedIp != null)
               _ConfirmLine(
-                label: _nicText('nicSafetyAdapter'),
-                value: adapter.displayName,
+                label: _nicText('nicSafetyManagedIpToRemove'),
+                value: managedIp,
               ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyAdapterGuid'),
-                value: guid,
-              ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyInterfaceIndex'),
-                value:
-                    '${adapter.interfaceIndex ?? _nicText('nicSafetyUnknown')}',
-              ),
-              if (managedIp != null)
-                _ConfirmLine(
-                  label: _nicText('nicSafetyManagedIpToRemove'),
-                  value: managedIp,
-                ),
-              _ConfirmLine(
-                label: _nicText('nicSafetyRestoreCoexistenceQuestion'),
-                value: willRevertCoex
-                    ? _nicText('nicSafetyYesManaged')
-                    : Localization().get('noLabel'),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _nicText('nicSafetyWillNotDoTitle'),
-                style: Theme.of(dialogContext).textTheme.titleSmall,
-              ),
-              Text(_nicText('nicSafetyNoDefaultRoute')),
-              Text(_nicText('nicSafetyNoPrimaryIpv4')),
-              Text(_nicText('nicSafetyNoDhcpState')),
-              Text(_nicText('nicSafetyNoUserSecondary')),
-              Text(_nicText('nicSafetyNoSnapshotRollback')),
-              Text(_nicText('nicSafetyNoAbnormalExitRestore')),
-              Text(_nicText('nicSafetyOnlyManagedMarker')),
-            ],
-          ),
+            _ConfirmLine(
+              label: _nicText('nicSafetyRestoreCoexistenceQuestion'),
+              value: willRevertCoex
+                  ? _nicText('nicSafetyYesManaged')
+                  : Localization().get('noLabel'),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              _nicText('nicSafetyWillNotDoTitle'),
+              style: Theme.of(dialogContext).textTheme.titleSmall,
+            ),
+            Text(_nicText('nicSafetyNoDefaultRoute')),
+            Text(_nicText('nicSafetyNoPrimaryIpv4')),
+            Text(_nicText('nicSafetyNoDhcpState')),
+            Text(_nicText('nicSafetyNoUserSecondary')),
+            Text(_nicText('nicSafetyNoSnapshotRollback')),
+            Text(_nicText('nicSafetyNoAbnormalExitRestore')),
+            Text(_nicText('nicSafetyOnlyManagedMarker')),
+          ],
         ),
-        actions: [
-          TextButton(
-            key: const Key('nic-restore-cancel-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(Localization().get('cancel')),
-          ),
-          FilledButton(
-            key: const Key('nic-restore-confirm-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(_nicText('nicSafetyRestoreManaged')),
-          ),
-        ],
       ),
     );
 
@@ -695,16 +644,11 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
       }
     } on BackendError catch (error) {
       if (mounted) {
-        setState(
-          () => _error = _operationError(
-            error,
-            _nicText('nicSafetyOperationRestoreManaged'),
-          ),
-        );
+        setState(() => _error = (error, 'nicSafetyOperationRestoreManaged'));
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error.toString());
+        setState(() => _error = error);
       }
     } finally {
       if (mounted) {
@@ -779,7 +723,7 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
           ),
         ],
         if (_restoreResult != null) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _RestoreResultDetails(result: _restoreResult!),
         ],
       ],
@@ -799,10 +743,10 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
 
     return Container(
       key: const Key('nic-safety-panel'),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -816,12 +760,6 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
                   _nicText('nicSafetyTitle'),
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
-                    fontFamily: 'Microsoft YaHei UI',
-                    fontFamilyFallback: const [
-                      'Microsoft YaHei',
-                      'Segoe UI',
-                      'Arial',
-                    ],
                   ),
                 ),
               ),
@@ -841,20 +779,20 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
           _SafetyNotice(text: _nicText('nicSafetyRestoreScope')),
           _SafetyNotice(text: _nicText('nicSafetyCrossSubnetRisk')),
           if (_refreshing || _previewing) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             const LinearProgressIndicator(),
           ],
           if (_staleWarning != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Text(
-              _staleWarning!,
+              _nicText(_staleWarning!),
               key: const Key('nic-stale-warning'),
               style: TextStyle(color: scheme.tertiary),
             ),
           ],
           if (_error != null) ...[
-            const SizedBox(height: 10),
-            Text(_error!, style: TextStyle(color: scheme.error)),
+            const SizedBox(height: 12),
+            DesktopNotice(_errorMessage(_error!)),
           ],
           if (observed != null &&
               observed.unmanagedSecondaryCandidates.isNotEmpty) ...[
@@ -888,7 +826,6 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
               initialValue: _selectedAdapterGuid,
               decoration: InputDecoration(
                 labelText: _nicText('nicSafetyDetectedNicList'),
-                border: const OutlineInputBorder(),
               ),
               items: selectableAdapters
                   .map(
@@ -922,13 +859,13 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
             _buildManagedRestoreAction(context, _managedAdapter),
           ],
           if (observed != null && observed.diagnostics.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _MessageBlock(
               title: _nicText('nicSafetyDetectorDiagnostics'),
               items: observed.diagnostics,
             ),
           ],
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -943,7 +880,6 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
                   decoration: InputDecoration(
                     labelText: _nicText('nicSafetyCandidateIp'),
                     hintText: _nicText('nicSafetyCandidateIpHint'),
-                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -956,7 +892,6 @@ class _NicSafetyPanelState extends State<NicSafetyPanel> {
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
                     labelText: _nicText('nicSafetyCandidatePrefix'),
-                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -1096,7 +1031,7 @@ class _AdapterDetails extends StatelessWidget {
           ],
         ),
         if (adapter.fieldErrors.isNotEmpty) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _MessageBlock(
             title: _nicText('nicSafetyFieldErrors'),
             items: adapter.fieldErrors.entries
@@ -1222,7 +1157,7 @@ class _PreviewDetails extends StatelessWidget {
           _nicText('nicSafetyPreviewResult'),
           style: Theme.of(context).textTheme.titleMedium,
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         Wrap(
           spacing: 10,
           runSpacing: 10,
@@ -1250,7 +1185,7 @@ class _PreviewDetails extends StatelessWidget {
           ],
         ),
         if (preview.dryRunPlan.plannedChanges.isNotEmpty) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _MessageBlock(
             title: _nicText('nicSafetyPlannedChanges'),
             items: preview.dryRunPlan.plannedChanges
@@ -1306,7 +1241,7 @@ class _RestoreResultDetails extends StatelessWidget {
     final Color color;
     if (result.isRestored || result.isRemovedSecondary) {
       title = _nicText('nicSafetyRestoreResultRestored');
-      color = scheme.primary;
+      color = Concentric.ok;
     } else if (result.isNothing) {
       title = _nicText('nicSafetyRestoreResultNothing');
       color = scheme.onSurfaceVariant;
@@ -1398,10 +1333,10 @@ class _CoexResultDetails extends StatelessWidget {
     final Color color;
     if (result.isEnabled) {
       title = _nicText('nicSafetyCoexistenceEnabled');
-      color = scheme.primary;
+      color = Concentric.ok;
     } else if (result.isAlreadyEnabled) {
       title = _nicText('nicSafetyCoexistenceAlreadyEnabledResult');
-      color = scheme.primary;
+      color = Concentric.ok;
     } else if (result.isNeedsAdmin) {
       title = _nicText('nicSafetyNeedsAdmin');
       color = scheme.error;
@@ -1525,7 +1460,7 @@ class _AddResultDetails extends StatelessWidget {
     final Color color;
     if (result.isAdded) {
       title = _nicText('nicSafetyAddSucceeded');
-      color = scheme.primary;
+      color = Concentric.ok;
     } else if (result.isNeedsAdmin) {
       title = _nicText('nicSafetyNeedsAdmin');
       color = scheme.error;
@@ -1657,7 +1592,7 @@ class _Datum extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

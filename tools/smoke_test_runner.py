@@ -8,7 +8,7 @@ import socket
 import sys
 import os
 
-BACKEND_EXE = os.environ.get("COOPWING_BACKEND_EXE", r"dist\\Co-opWinG-v0.6-preview-windows\\backend\\coopwing_backend.exe")
+BACKEND_EXE = os.environ.get("COOPWING_BACKEND_EXE", r"dist\\Co-opWinG-v0.6.1-preview-windows\\backend\\coopwing_backend.exe")
 
 def req(url, method="GET", data=None):
     headers = {"Content-Type": "application/json"}
@@ -37,7 +37,7 @@ def wait_for_backend(port):
     return False
 
 def main():
-    print("=== Co-opWinG v0.6 Preview Smoke Test ===")
+    print("=== Co-opWinG v0.6.1 Preview Smoke Test ===")
 
     # Check if backend exe exists
     import os
@@ -269,8 +269,8 @@ def main():
     import datetime
     print("\n[TEMPLATE RECORD]")
     print(f"Test date: {datetime.date.today().isoformat()}")
-    print("Build/package: Co-opWinG-v0.6-preview-windows")
-    print("Commit: v0.6-preview")
+    print("Build/package: Co-opWinG-v0.6.1-preview-windows")
+    print("Commit: v0.6.1-preview")
     print("Host OS: Windows 11")
     print("Joiner OS: Windows 11")
     print(f"Host local_game_connection: {host_local_game_connection}")

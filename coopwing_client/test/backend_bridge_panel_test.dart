@@ -693,7 +693,7 @@ void main() {
 
     expect(find.text('Mock Nearby Co-opWinG'), findsOneWidget);
     expect(find.text('192.168.1.23:21520'), findsOneWidget);
-    expect(find.textContaining('Version: 0.6.0-preview'), findsOneWidget);
+    expect(find.textContaining('Version: 0.6.1-preview'), findsOneWidget);
     expect(find.textContaining('Last seen: 1.1s ago'), findsOneWidget);
     expect(find.textContaining('raw last_seen'), findsNothing);
   });

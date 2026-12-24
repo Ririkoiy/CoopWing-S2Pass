@@ -1,9 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import '../models/nic_api_models.dart';
 import 'backend_client.dart';
 
+enum NicCleanupState { unchanged, restored, residual, unconfirmed }
+
 enum GracefulExitStatus {
+  warningWriteInProgress,
+  warningMarkersRemain,
   readyNoManagedChanges,
   readyAfterRestore,
   warningManagedStateUnavailable,
@@ -24,15 +29,24 @@ class GracefulExitResult {
   final bool managedChangesFound;
   final String? detail;
 
+  NicCleanupState get cleanupState => switch (status) {
+    GracefulExitStatus.readyNoManagedChanges => NicCleanupState.unchanged,
+    GracefulExitStatus.readyAfterRestore => NicCleanupState.restored,
+    GracefulExitStatus.warningMarkersRemain => NicCleanupState.residual,
+    _ => NicCleanupState.unconfirmed,
+  };
+
   bool get canClose =>
-      status == GracefulExitStatus.readyNoManagedChanges ||
-      status == GracefulExitStatus.readyAfterRestore;
+      cleanupState == NicCleanupState.unchanged ||
+      cleanupState == NicCleanupState.restored;
 }
 
 class GracefulExitCoordinator {
   GracefulExitCoordinator({
     required BackendClient client,
     required Future<void> Function() stopOwnedBackend,
+    this.noBackendThisSession,
+    this.nicWriteInProgress,
     this.managedStateTimeout = const Duration(seconds: 4),
     this.restoreTimeout = const Duration(seconds: 15),
     this.backendStopTimeout = const Duration(seconds: 5),
@@ -41,6 +55,8 @@ class GracefulExitCoordinator {
 
   final BackendClient _client;
   final Future<void> Function() _stopOwnedBackend;
+  final bool Function()? noBackendThisSession;
+  final bool Function()? nicWriteInProgress;
   final Duration managedStateTimeout;
   final Duration restoreTimeout;
   final Duration backendStopTimeout;
@@ -48,6 +64,17 @@ class GracefulExitCoordinator {
   Future<GracefulExitResult> prepareForClose({
     FutureOr<void> Function()? onManagedChangesFound,
   }) async {
+    if (nicWriteInProgress?.call() == true) {
+      return const GracefulExitResult(
+        status: GracefulExitStatus.warningWriteInProgress,
+        managedChangesFound: false,
+      );
+    }
+    // Only the host can positively identify a missing backend with no
+    // successful contact or write attempt. Offline alone is not sufficient.
+    if (noBackendThisSession?.call() == true) {
+      return _finish(restored: false);
+    }
     NicManagedState state;
     try {
       state = await _client.getNicManagedState().timeout(managedStateTimeout);
@@ -65,37 +92,28 @@ class GracefulExitCoordinator {
       );
     }
 
-    if (!state.hasManagedChanges) {
-      await _stopBackendBestEffort();
-      return const GracefulExitResult(
-        status: GracefulExitStatus.readyNoManagedChanges,
-        managedChangesFound: false,
-      );
-    }
+    if (!_valid(state)) return _invalid;
+    if (!state.hasManagedChanges) return _finish(restored: false);
 
     await onManagedChangesFound?.call();
     var previousFingerprint = _fingerprint(state);
     for (var pass = 0; pass < 3; pass++) {
       final secondary = state.managedSecondary;
       final coexistence = state.managedCoexistence;
-      final adapterGuid = secondary?.adapterGuid ?? coexistence?.adapterGuid;
+      final adapterGuid = (secondary?.adapterGuid ?? coexistence!.adapterGuid)!;
       final interfaceIndex =
           secondary?.interfaceIndex ?? coexistence?.interfaceIndex;
-      if (adapterGuid == null || adapterGuid.isEmpty) {
-        return const GracefulExitResult(
-          status: GracefulExitStatus.warningInvalidManagedMarker,
-          managedChangesFound: true,
-          detail: 'managed marker has no adapter GUID',
-        );
-      }
-
+      final revertCoexistence =
+          coexistence?.changedByUs == true &&
+          coexistence?.adapterGuid == adapterGuid &&
+          coexistence?.interfaceIndex == interfaceIndex;
       NicRestoreManagedResult restore;
       try {
         restore = await _client
             .restoreNicManaged(
               selectedAdapterGuid: adapterGuid,
               explicitConfirmation: true,
-              restoreCoexistenceIfManaged: true,
+              restoreCoexistenceIfManaged: revertCoexistence,
               expectedInterfaceIndex: interfaceIndex,
               expectedManagedIp: secondary?.ipAddress,
               confirmationText: 'graceful_app_exit',
@@ -115,14 +133,8 @@ class GracefulExitCoordinator {
         );
       }
 
-      if (!restore.ok && !restore.isNothing) {
-        return GracefulExitResult(
-          status: GracefulExitStatus.warningRestoreFailed,
-          managedChangesFound: true,
-          detail: restore.lastError ?? restore.status,
-        );
-      }
-
+      // A restore response alone cannot establish either success or residue.
+      // Read the current markers again, including after a partial failure.
       try {
         state = await _client.getNicManagedState().timeout(managedStateTimeout);
       } on TimeoutException {
@@ -139,29 +151,83 @@ class GracefulExitCoordinator {
         );
       }
 
+      if (!_valid(state)) return _invalid;
+      final failed =
+          !restore.ok ||
+          !(restore.isRestored ||
+              restore.isRemovedSecondary ||
+              restore.isNothing) ||
+          restore.secondaryRemoved == false ||
+          restore.coexistenceReverted == false ||
+          restore.managedSecondaryAbsent == false ||
+          restore.coexistenceExpectedStateVerified == false ||
+          restore.primaryIpv4Unchanged == false ||
+          restore.dhcpUnchanged == false ||
+          restore.defaultRouteUnchanged == false ||
+          restore.userExistingSecondaryPreserved == false;
       if (!state.hasManagedChanges) {
-        await _stopBackendBestEffort();
-        return const GracefulExitResult(
-          status: GracefulExitStatus.readyAfterRestore,
-          managedChangesFound: true,
-        );
+        if (failed) {
+          return GracefulExitResult(
+            status: GracefulExitStatus.warningRestoreFailed,
+            managedChangesFound: true,
+            detail: restore.lastError ?? restore.status,
+          );
+        }
+        return _finish(restored: true);
       }
 
       final fingerprint = _fingerprint(state);
-      if (fingerprint == previousFingerprint) {
-        return const GracefulExitResult(
-          status: GracefulExitStatus.warningRestoreNotConfirmed,
+      if (failed || fingerprint == previousFingerprint) {
+        return GracefulExitResult(
+          status: GracefulExitStatus.warningMarkersRemain,
           managedChangesFound: true,
-          detail: 'managed markers remain after Restore managed',
+          detail: restore.lastError ?? restore.status,
         );
       }
       previousFingerprint = fingerprint;
     }
 
     return const GracefulExitResult(
-      status: GracefulExitStatus.warningRestoreNotConfirmed,
+      status: GracefulExitStatus.warningMarkersRemain,
       managedChangesFound: true,
       detail: 'managed markers remain after bounded restore attempts',
+    );
+  }
+
+  static const _invalid = GracefulExitResult(
+    status: GracefulExitStatus.warningInvalidManagedMarker,
+    managedChangesFound: true,
+  );
+
+  static bool _valid(NicManagedState state) {
+    final ip = state.managedSecondary;
+    final coex = state.managedCoexistence;
+    if (ip != null &&
+        (ip.adapterGuid?.trim().isNotEmpty != true ||
+            (ip.interfaceIndex ?? 0) <= 0 ||
+            InternetAddress.tryParse(ip.ipAddress)?.type !=
+                InternetAddressType.IPv4 ||
+            !ip.skipAsSource ||
+            ip.policyStore != 'ActiveStore')) {
+      return false;
+    }
+    if (coex?.changedByUs == true &&
+        (coex!.adapterGuid?.trim().isNotEmpty != true ||
+            (coex.interfaceIndex ?? 0) <= 0 ||
+            coex.revertTo != 'disabled' ||
+            coex.commandScope != 'per_interface')) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<GracefulExitResult> _finish({required bool restored}) async {
+    await _stopBackendBestEffort();
+    return GracefulExitResult(
+      status: restored
+          ? GracefulExitStatus.readyAfterRestore
+          : GracefulExitStatus.readyNoManagedChanges,
+      managedChangesFound: restored,
     );
   }
 

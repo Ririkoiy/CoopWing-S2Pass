@@ -1,4 +1,8 @@
+import 'desktop.dart';
 import 'package:flutter/material.dart';
+import '../widgets/desktop_dialog.dart';
+
+import '../design/concentric.dart';
 
 import '../models/game_profile.dart';
 import '../services/backend_client.dart';
@@ -26,44 +30,54 @@ class _GameDetailDialogState extends State<GameDetailDialog> {
   late GameProfile _profile = widget.profile;
   bool _busy = false;
 
-  Future<void> _saveMode(AdapterType? mode) async {
-    if (mode == null) {
-      return;
-    }
-    setState(() => _busy = true);
-    final saved = await widget.client.saveProfile(
-      _profile.copyWith(adapterType: mode),
-    );
+  Object? _error;
+
+  Future<void> _run(Future<void> Function() operation) async {
     setState(() {
-      _profile = saved;
-      _busy = false;
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await operation();
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _saveMode(AdapterType? mode) async {
+    if (mode == null) return;
+    await _run(() async {
+      final saved = await widget.client.saveProfile(
+        _profile.copyWith(adapterType: mode),
+      );
+      if (mounted) setState(() => _profile = saved);
     });
   }
 
-  Future<void> _launch() async {
-    setState(() => _busy = true);
+  Future<void> _launch() => _run(() async {
     await widget.client.launchGame(_profile.profileId);
     await _refreshProfile();
-  }
+  });
 
-  Future<void> _stop() async {
-    setState(() => _busy = true);
+  Future<void> _stop() => _run(() async {
     await widget.client.stopGame(_profile.profileId);
     await _refreshProfile();
-  }
+  });
 
-  Future<void> _runDoctor() async {
-    setState(() => _busy = true);
+  Future<void> _runDoctor() => _run(() async {
     await widget.client.runDoctor();
     await _refreshProfile();
-  }
+  });
 
   Future<void> _delete() async {
-    setState(() => _busy = true);
-    await widget.client.deleteProfile(_profile.profileId);
-    if (mounted) {
-      Navigator.of(context).pop(true);
-    }
+    if (!await confirmGameRemoval(context, _profile.displayName) || !mounted)
+      return;
+    await _run(() async {
+      await widget.client.deleteProfile(_profile.profileId);
+      if (mounted) Navigator.of(context).pop(true);
+    });
   }
 
   Future<void> _refreshProfile() async {
@@ -76,7 +90,6 @@ class _GameDetailDialogState extends State<GameDetailDialog> {
         (profile) => profile.profileId == _profile.profileId,
         orElse: () => _profile,
       );
-      _busy = false;
     });
   }
 
@@ -96,30 +109,17 @@ class _GameDetailDialogState extends State<GameDetailDialog> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 780),
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: Concentric.dialogPadding,
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _profile.displayName,
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                    ),
-                    StatusChip.profile(_profile.status),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      tooltip: Localization().get('close'),
-                      onPressed: () => Navigator.of(context).pop(true),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
+                DesktopDialogHeader(
+                  _profile.displayName,
+                  trailing: StatusChip.profile(_profile.status),
+                  onClose: () => Navigator.of(context).pop(true),
                 ),
-                const SizedBox(height: 12),
                 Tooltip(
                   message: _profile.exePath,
                   child: Text(
@@ -128,10 +128,16 @@ class _GameDetailDialogState extends State<GameDetailDialog> {
                         : _profile.exePath,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontFamily: 'monospace'),
+                    style: const TextStyle(
+                      fontFamily: Concentric.mono,
+                      fontFamilyFallback: const [
+                        'Consolas',
+                        ...Concentric.fallbacks,
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 DropdownButtonFormField<AdapterType>(
                   key: ValueKey(_profile.adapterType),
                   initialValue: modes.contains(_profile.adapterType)
@@ -139,13 +145,16 @@ class _GameDetailDialogState extends State<GameDetailDialog> {
                       : AdapterType.launchOnly,
                   decoration: InputDecoration(
                     labelText: Localization().get('mode'),
-                    border: const OutlineInputBorder(),
                   ),
                   items: modes
                       .map(
                         (mode) => DropdownMenuItem(
                           value: mode,
-                          child: Text(Localization().get('adapter_type_${mode.backendValue}')),
+                          child: Text(
+                            Localization().get(
+                              'adapter_type_${mode.backendValue}',
+                            ),
+                          ),
                         ),
                       )
                       .toList(),
@@ -153,11 +162,9 @@ class _GameDetailDialogState extends State<GameDetailDialog> {
                 ),
                 if (_profile.adapterType == AdapterType.genericUdpForward) ...[
                   const SizedBox(height: 12),
-                  _InlineWarning(
-                    text: Localization().get('exp_warning_text'),
-                  ),
+                  _InlineWarning(text: Localization().get('exp_warning_text')),
                 ],
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 Wrap(
                   spacing: 10,
                   runSpacing: 10,
@@ -178,19 +185,19 @@ class _GameDetailDialogState extends State<GameDetailDialog> {
                       label: Text(Localization().get('run_doctor')),
                     ),
                     TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Concentric.danger,
+                      ),
                       onPressed: _busy ? null : _delete,
                       icon: const Icon(Icons.delete_outline),
                       label: Text(Localization().get('delete')),
                     ),
                   ],
                 ),
-                if (_profile.errorMessage != null) ...[
+                if (_error != null || _profile.errorMessage != null) ...[
                   const SizedBox(height: 12),
-                  Text(
-                    _profile.errorMessage!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+                  DesktopNotice(
+                    systemMessage(_error ?? _profile.errorMessage!),
                   ),
                 ],
                 const SizedBox(height: 16),
@@ -219,7 +226,7 @@ class _InlineWarning extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: scheme.errorContainer.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Text(text),
     );

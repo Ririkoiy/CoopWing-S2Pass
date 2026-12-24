@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
+import '../widgets/desktop_dialog.dart';
+
+import '../design/concentric.dart';
 
 import '../models/app_event.dart';
 import '../services/audio_easter_egg_player.dart';
 import '../services/mock_backend_client.dart';
 import '../services/localization.dart';
 import '../widgets/app_log_panel.dart';
+import '../widgets/content_column_page.dart';
+import '../widgets/desktop.dart';
 
 class AboutScreen extends StatefulWidget {
   const AboutScreen({
@@ -33,167 +38,114 @@ class _AboutScreenState extends State<AboutScreen> {
   Widget build(BuildContext context) {
     final loc = Localization();
     final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 800),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.06),
-                        blurRadius: 18,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  padding: const EdgeInsets.fromLTRB(36, 36, 36, 28),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        loc.get('app_title'),
-                        style: Theme.of(context).textTheme.headlineMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        loc.get('app_subtitle'),
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontFamily: 'Microsoft YaHei UI',
-                          fontFamilyFallback: [
-                            'Microsoft YaHei',
-                            'Segoe UI',
-                            'Arial',
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(loc.get('bundle_preview_summary')),
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            '${loc.get('version')}: ${MockBackendClient.previewVersion}',
-                          ),
-                          InkWell(
-                            onTap: () => _audioPlayer.playCiallo(),
-                            child: Text(
-                              'Ciallo～(∠・ω< )⌒☆',
-                              style: TextStyle(
-                                color: scheme.primary,
-                                decoration: TextDecoration.underline,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 24),
-                      Card(
-                        margin: EdgeInsets.zero,
-                        color: scheme.surfaceContainerLow,
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                loc.get('disclaimer_title'),
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              _DisclaimerLine(text: loc.get('disclaimer_1')),
-                              _DisclaimerLine(text: loc.get('disclaimer_2')),
-                              _DisclaimerLine(text: loc.get('disclaimer_3')),
-                              _DisclaimerLine(text: loc.get('disclaimer_4')),
-                              _DisclaimerLine(text: loc.get('disclaimer_5')),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (widget.developerMode) ...[
-                        const SizedBox(height: 16),
-                        AppLogPanel(events: widget.events),
-                      ],
-                    ],
+    return ContentColumnPage(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DesktopPageHeader(
+            title: loc.get('about'),
+            subtitle: loc.get('app_subtitle'),
+          ),
+          Text(loc.get('bundle_preview_summary')),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${loc.get('version')}: ${MockBackendClient.previewVersion}',
+              ),
+              InkWell(
+                onTap: () async {
+                  try {
+                    await _audioPlayer.playCiallo();
+                  } catch (_) {
+                    if (context.mounted) {
+                      showSystemNotice(
+                        context,
+                        loc.get('noticeAudio'),
+                        isError: true,
+                      );
+                    }
+                  }
+                },
+                child: Text(
+                  'Ciallo～(∠・ω< )⌒☆',
+                  style: TextStyle(
+                    color: scheme.primary,
+                    decoration: TextDecoration.underline,
                   ),
                 ),
-                const SizedBox(height: 20),
-                // AE easter egg button below the card
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: InkWell(
-                      onTap: () {
-                        showDialog(
-                          context: context,
-                          builder: (context) => AlertDialog(
-                            title: Text(loc.get('ae_dialog_title')),
-                            content: Text(loc.get('ae_dialog_body')),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.of(context).pop(),
-                                child: Text(loc.get('ae_dialog_btn1')),
-                              ),
-                              TextButton(
-                                onPressed: () => Navigator.of(context).pop(),
-                                child: Text(loc.get('ae_dialog_btn2')),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                      child: Container(
-                        width: 38,
-                        height: 38,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1D1B26),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: const Color(0xFFD3C2FF),
-                            width: 1.5,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.15),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
+              ),
+            ],
+          ),
+          const Divider(height: 48),
+          DesktopSectionHeading(
+            loc.get('disclaimer_title'),
+            icon: Icons.policy_outlined,
+          ),
+          const SizedBox(height: 12),
+          for (var i = 1; i <= 5; i++)
+            _DisclaimerLine(text: loc.get('disclaimer_$i')),
+          if (widget.developerMode) ...[
+            const SizedBox(height: 16),
+            AppLogPanel(events: widget.events),
+          ],
+          const SizedBox(height: 20),
+          // AE easter egg button
+          Align(
+            alignment: Alignment.centerRight,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: InkWell(
+                onTap: () {
+                  showDialog(
+                    context: context,
+                    builder: (context) => DesktopPrompt(
+                      title: loc.get('ae_dialog_title'),
+                      content: Text(loc.get('ae_dialog_body')),
+                      actions: [
+                        TextButton(
+                          autofocus: true,
+                          onPressed: () => Navigator.of(context).pop(),
+                          child: Text(loc.get('ae_dialog_btn1')),
                         ),
-                        alignment: Alignment.center,
-                        child: const Text(
-                          'AΞ',
-                          style: TextStyle(
-                            color: Color(0xFFD3C2FF),
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            fontFamily: 'monospace',
-                          ),
+                        TextButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          child: Text(loc.get('ae_dialog_btn2')),
                         ),
-                      ),
+                      ],
+                    ),
+                  );
+                },
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEDEAF1),
+                    borderRadius: Concentric.controlRadius,
+                    border: Border.all(color: Concentric.line),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'AΞ',
+                    style: TextStyle(
+                      color: Color(0xFF635774),
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: Concentric.mono,
+                      fontFamilyFallback: const [
+                        'Consolas',
+                        ...Concentric.fallbacks,
+                      ],
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }

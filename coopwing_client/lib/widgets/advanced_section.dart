@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../design/concentric.dart';
+
 import '../models/game_profile.dart';
 import '../services/localization.dart';
 
@@ -19,38 +21,48 @@ class AdvancedSection extends StatelessWidget {
       initiallyExpanded: false,
       leading: const Icon(Icons.tune),
       title: Text(Localization().get('advanced_settings')),
-      subtitle: Text(
-        Localization().get('hidden_by_default'),
-      ),
+      subtitle: Text(Localization().get('hidden_by_default')),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       children: [
         if (profile.adapterType == AdapterType.genericUdpForward)
-          _WarningBanner(
-            text: Localization().get('exp_warning_text'),
-          ),
+          _WarningBanner(text: Localization().get('exp_warning_text')),
         if (!developerMode)
-          _WarningBanner(
-            text: Localization().get('dev_mode_off_warning'),
-          ),
+          _WarningBanner(text: Localization().get('dev_mode_off_warning')),
         const SizedBox(height: 8),
-        _FieldRow(label: 'local_bind_host', value: profile.localBindHost),
         _FieldRow(
-          label: 'local_bind_port',
-          value: profile.localBindPort?.toString() ?? 'auto',
+          label: Localization().get('game_bind_host'),
+          value: profile.localBindHost,
         ),
-        _FieldRow(label: 'remote_target_host', value: profile.remoteTargetHost),
         _FieldRow(
-          label: 'remote_target_port',
+          label: Localization().get('game_bind_port'),
+          value:
+              profile.localBindPort?.toString() ??
+              Localization().get('profileAuto'),
+        ),
+        _FieldRow(
+          label: Localization().get('adapter_target_host'),
+          value: profile.remoteTargetHost,
+        ),
+        _FieldRow(
+          label: Localization().get('adapter_target_port'),
           value: profile.remoteTargetPort?.toString() ?? '',
         ),
         _FieldRow(
-          label: 'adapter_type',
-          value: profile.adapterType.backendValue,
+          label: Localization().get('profileMode'),
+          value: Localization().get(
+            'adapter_type_${profile.adapterType.backendValue}',
+          ),
         ),
-        _FieldRow(label: 'protocol', value: profile.protocol),
-        _FieldRow(label: 'launch_args', value: profile.launchArgs),
         _FieldRow(
-          label: 'expected_ports',
+          label: Localization().get('profileProtocol'),
+          value: profile.protocol,
+        ),
+        _FieldRow(
+          label: Localization().get('launch_args'),
+          value: profile.launchArgs,
+        ),
+        _FieldRow(
+          label: Localization().get('profilePorts'),
           value: profile.expectedPorts.join(', '),
         ),
       ],
@@ -78,7 +90,10 @@ class _FieldRow extends StatelessWidget {
             child: SelectableText(
               value.isEmpty ? '(empty)' : value,
               maxLines: 1,
-              style: const TextStyle(fontFamily: 'monospace'),
+              style: const TextStyle(
+                fontFamily: Concentric.mono,
+                fontFamilyFallback: const ['Consolas', ...Concentric.fallbacks],
+              ),
             ),
           ),
         ],
@@ -101,7 +116,7 @@ class _WarningBanner extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: scheme.errorContainer.withValues(alpha: 0.32),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
         border: Border.all(color: scheme.error.withValues(alpha: 0.35)),
       ),
       child: Text(text),

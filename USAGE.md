@@ -1,4 +1,4 @@
-# Co-opWinG v0.6 Preview Usage
+# Co-opWinG v0.6.1 Preview Usage
 
 This guide covers the public preview workflow. Co-opWinG is experimental and does not guarantee compatibility with every game or network.
 

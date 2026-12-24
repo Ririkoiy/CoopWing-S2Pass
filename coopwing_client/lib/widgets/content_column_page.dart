@@ -1,47 +1,44 @@
 import 'package:flutter/material.dart';
 
+import '../design/concentric.dart';
+
+/// All shell destinations share the same origin, including short pages.
 class ContentColumnPage extends StatelessWidget {
   const ContentColumnPage({
     super.key,
     required this.child,
-    this.maxWidth = 920,
-    this.horizontalPadding = 28,
-    this.verticalPadding = 28,
-    this.bottomPadding,
-    this.alignment = Alignment.topCenter,
+    this.fillViewport = false,
   });
 
   final Widget child;
-  final double maxWidth;
-  final double horizontalPadding;
-  final double verticalPadding;
-  final double? bottomPadding;
-  final Alignment alignment;
+  final bool fillViewport;
 
   @override
   Widget build(BuildContext context) {
-    final resolvedBottomPadding = bottomPadding ?? verticalPadding;
-
     return SafeArea(
       child: LayoutBuilder(
-        builder: (context, constraints) {
-          final availableWidth = constraints.maxWidth - (horizontalPadding * 2);
-          final contentWidth = availableWidth <= 0
-              ? 0.0
-              : availableWidth < maxWidth
-              ? availableWidth
-              : maxWidth;
-
+        builder: (context, bounds) {
+          final inset = Concentric.pageInset(bounds.maxWidth);
+          final padding = EdgeInsets.fromLTRB(
+            inset,
+            Concentric.inset,
+            inset,
+            24,
+          );
+          final viewport = bounds.deflate(padding);
           return SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              horizontalPadding,
-              verticalPadding,
-              horizontalPadding,
-              resolvedBottomPadding,
-            ),
+            padding: padding,
             child: Align(
-              alignment: alignment,
-              child: SizedBox(width: contentWidth, child: child),
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: fillViewport && viewport.hasBoundedHeight
+                      ? viewport.maxHeight
+                      : 0,
+                  maxWidth: Concentric.pageWidth,
+                ),
+                child: SizedBox(width: double.infinity, child: child),
+              ),
             ),
           );
         },

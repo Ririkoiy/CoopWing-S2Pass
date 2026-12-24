@@ -6,6 +6,7 @@ import '../services/backend_client.dart';
 import '../services/localization.dart';
 import '../widgets/backend_bridge_panel.dart';
 import '../widgets/content_column_page.dart';
+import '../widgets/desktop.dart';
 
 class RoomConnectionScreen extends StatelessWidget {
   const RoomConnectionScreen({
@@ -15,6 +16,8 @@ class RoomConnectionScreen extends StatelessWidget {
     required this.backendApiPort,
     required this.onRunDiagnostics,
     this.initialMode,
+    this.modeRequestId = 0,
+    this.onSummaryChanged,
     this.prefill,
   });
 
@@ -23,6 +26,8 @@ class RoomConnectionScreen extends StatelessWidget {
   final int backendApiPort;
   final Future<DoctorReport> Function() onRunDiagnostics;
   final String? initialMode;
+  final int modeRequestId;
+  final ValueChanged<RoomSummary>? onSummaryChanged;
   final RoomConnectionPrefill? prefill;
 
   @override
@@ -32,24 +37,18 @@ class RoomConnectionScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            loc.get('room_connection'),
-            style: Theme.of(context).textTheme.headlineMedium,
+          DesktopPageHeader(
+            title: loc.get('room_connection'),
+            subtitle: loc.get('room_connection_desc'),
           ),
-          const SizedBox(height: 6),
-          Text(
-            loc.get('room_connection_desc'),
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 18),
           BackendBridgePanel(
             client: backendClient,
             defaultServerHost: defaultServerHost,
             backendApiPort: backendApiPort,
             onRunDiagnostics: onRunDiagnostics,
             initialMode: initialMode,
+            modeRequestId: modeRequestId,
+            onSummaryChanged: onSummaryChanged,
             prefill: prefill,
           ),
         ],

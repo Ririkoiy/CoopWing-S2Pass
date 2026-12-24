@@ -34,6 +34,14 @@ class HttpBackendClient implements BackendClient {
   final Duration _timeout;
   final HttpClient _client = HttpClient();
 
+  // Evidence for the exit check only. A lost reply does not prove that a
+  // write never reached the server.
+  bool _receivedResponse = false;
+  bool _attemptedNicWrite = false;
+  int _pendingNicWrites = 0;
+  bool get neverReachedBackend => !_receivedResponse && !_attemptedNicWrite;
+  bool get nicWriteInProgress => _pendingNicWrites != 0;
+
   @override
   Future<HealthStatus> health() async {
     return HealthStatus.fromJson(await _request('GET', '/health'));
@@ -432,6 +440,18 @@ class HttpBackendClient implements BackendClient {
     final uri = Uri.parse('$baseUrl$path');
     final effectiveTimeout = timeout ?? _timeout;
     final stopwatch = Stopwatch()..start();
+    final writesNic =
+        method == 'POST' &&
+        const {
+          '/api/nic/add-secondary-ip',
+          '/api/nic/enable-coexistence',
+          '/api/nic/restore-managed',
+        }.contains(path);
+    var dispatched = false;
+    if (writesNic) {
+      _attemptedNicWrite = true;
+      _pendingNicWrites++;
+    }
 
     Duration remainingTimeout() {
       final remaining = effectiveTimeout - stopwatch.elapsed;
@@ -461,7 +481,17 @@ class HttpBackendClient implements BackendClient {
         request.add(encoded);
       }
 
-      final response = await request.close().timeout(remainingTimeout());
+      // Timing out the UI request doesn't cancel work in the backend. Keep
+      // the exit guard active until the server actually sends its response.
+      var pending = request.close();
+      if (writesNic) {
+        dispatched = true;
+        pending = pending.whenComplete(() {
+          _pendingNicWrites--;
+        });
+      }
+      final response = await pending.timeout(remainingTimeout());
+      _receivedResponse = true;
       final responseBody = await utf8.decoder
           .bind(response)
           .join()
@@ -506,6 +536,8 @@ class HttpBackendClient implements BackendClient {
         message: 'Backend returned invalid JSON.',
         details: {'error': error.message},
       );
+    } finally {
+      if (writesNic && !dispatched) _pendingNicWrites--;
     }
   }
 

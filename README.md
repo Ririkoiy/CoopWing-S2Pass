@@ -6,7 +6,7 @@ Language: 简体中文 | [English](#english)
 
 ## 简体中文
 
-**Co-opWinG v0.6 Preview** 是一个面向 Windows 预览测试的联机网络辅助工具。它通过本地后端、房间连接、通用 UDP/TCP 转发、TCP+UDP Bundle、LAN discovery 和 relay fallback 诊断，帮助测试部分合作游戏或旧游戏的连接场景。
+**Co-opWinG v0.6.1 Preview** 是一个面向 Windows 预览测试的联机网络辅助工具。它通过本地后端、房间连接、通用 UDP/TCP 转发、TCP+UDP Bundle、LAN discovery 和 relay fallback 诊断，帮助测试部分合作游戏或旧游戏的连接场景。
 
 它不是稳定版产品。兼容性取决于游戏网络模型、端口行为、NAT/防火墙、VPS 质量和用户确认的配置。
 
@@ -105,7 +105,7 @@ This project is licensed under **GNU General Public License v3.0 only** (`GPL-3.
 
 # Co-opWinG
 
-**Co-opWinG v0.6 Preview** is a Windows preview networking helper for co-op and older multiplayer game testing. It uses a local backend, room create/join flows, generic UDP/TCP forwarding, TCP+UDP Bundle mode, LAN discovery, and relay fallback diagnostics to help test connectivity cases.
+**Co-opWinG v0.6.1 Preview** is a Windows preview networking helper for co-op and older multiplayer game testing. It uses a local backend, room create/join flows, generic UDP/TCP forwarding, TCP+UDP Bundle mode, LAN discovery, and relay fallback diagnostics to help test connectivity cases.
 
 This is still preview software. Compatibility depends on the game networking model, observed ports, NAT/firewall behavior, relay quality, and user-confirmed configuration.
 

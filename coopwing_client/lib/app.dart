@@ -1,7 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'services/window_modal_observer.dart';
+import 'widgets/exit_dialog.dart';
 
+import 'design/concentric.dart';
 import 'models/app_event.dart';
 import 'models/app_settings.dart';
 import 'models/backend_health.dart';
@@ -21,6 +25,7 @@ import 'services/http_backend_client.dart';
 import 'services/mock_backend_client.dart';
 import 'services/localization.dart';
 import 'services/window_close_gateway.dart';
+import 'widgets/backend_bridge_panel.dart' show RoomSummary;
 
 @visibleForTesting
 BackendClient defaultPreviewBackendClient({
@@ -30,7 +35,7 @@ BackendClient defaultPreviewBackendClient({
   return injectedClient ?? httpClient;
 }
 
-class S2PassPreviewApp extends StatelessWidget {
+class S2PassPreviewApp extends StatefulWidget {
   const S2PassPreviewApp({
     super.key,
     this.backendClient,
@@ -49,6 +54,12 @@ class S2PassPreviewApp extends StatelessWidget {
   final WindowCloseGateway? windowCloseGateway;
 
   @override
+  State<S2PassPreviewApp> createState() => _S2PassPreviewAppState();
+}
+
+class _S2PassPreviewAppState extends State<S2PassPreviewApp> {
+  final _modalObserver = WindowModalObserver();
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: Localization(),
@@ -57,85 +68,21 @@ class S2PassPreviewApp extends StatelessWidget {
           title: Localization().get('app_title'),
           debugShowCheckedModeBanner: false,
           themeMode: ThemeMode.light,
-          theme: ThemeData(
-            useMaterial3: true,
-            colorSchemeSeed: Colors.teal,
-            brightness: Brightness.light,
-            fontFamily: 'Microsoft YaHei UI',
-            fontFamilyFallback: const [
-              'Microsoft YaHei',
-              'Segoe UI',
-              'Arial',
-              'sans-serif',
-            ],
-            scaffoldBackgroundColor: const Color(0xFFF7F2E8),
-            cardTheme: const CardThemeData(
-              color: Colors.white,
-              elevation: 0,
-              margin: EdgeInsets.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.all(Radius.circular(8)),
-              ),
-            ),
-          ),
+          theme: Concentric.theme(),
+          locale: Locale(Localization().language.name),
+          supportedLocales: const [Locale('zh'), Locale('en')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          navigatorObservers: [_modalObserver],
           home: _PreviewShell(
-            backendClient: backendClient,
-            settingsClient: settingsClient,
-            doctorClient: doctorClient,
-            exitBackendClient: exitBackendClient,
-            backendProcessManager: backendProcessManager,
-            windowCloseGateway: windowCloseGateway,
+            backendClient: widget.backendClient,
+            settingsClient: widget.settingsClient,
+            doctorClient: widget.doctorClient,
+            exitBackendClient: widget.exitBackendClient,
+            backendProcessManager: widget.backendProcessManager,
+            windowCloseGateway: widget.windowCloseGateway,
           ),
         );
       },
-    );
-  }
-}
-
-class _SidebarLogo extends StatelessWidget {
-  const _SidebarLogo();
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Center(
-      child: Tooltip(
-        message: Localization().get('app_title'),
-        child: SizedBox(
-          width: 68,
-          height: 68,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.62),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: colorScheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-            ),
-            child: Center(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.asset(
-                  'assets/branding/app_icon.png',
-                  width: 52,
-                  height: 52,
-                  fit: BoxFit.contain,
-                  errorBuilder: (context, error, stackTrace) => SizedBox(
-                    width: 52,
-                    height: 52,
-                    child: Icon(
-                      Icons.apps,
-                      color: colorScheme.primary,
-                      size: 30,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -146,7 +93,9 @@ class _Sidebar extends StatelessWidget {
     required this.onDestinationSelected,
   });
 
-  static const double width = 196;
+  // With the 12px outer inset and 8px gap this aligns with the native
+  // caption's 176px (72px compact) sidebar in win32_window.cpp.
+  static const double width = 156;
 
   final int selectedIndex;
   final ValueChanged<int> onDestinationSelected;
@@ -154,58 +103,63 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final loc = Localization();
+    final compact = MediaQuery.sizeOf(context).width < 720;
     final destinations = [
       _SidebarDestination(
         icon: Icons.dashboard_outlined,
-        selectedIcon: Icons.dashboard,
         label: loc.get('home'),
       ),
       _SidebarDestination(
         icon: Icons.sports_esports_outlined,
-        selectedIcon: Icons.sports_esports,
         label: loc.get('my_games'),
       ),
       _SidebarDestination(
         icon: Icons.meeting_room_outlined,
-        selectedIcon: Icons.meeting_room,
         label: loc.get('room_connection'),
       ),
       _SidebarDestination(
         icon: Icons.health_and_safety_outlined,
-        selectedIcon: Icons.health_and_safety,
         label: loc.get('doctor'),
       ),
       _SidebarDestination(
         icon: Icons.settings_outlined,
-        selectedIcon: Icons.settings,
         label: loc.get('settings'),
       ),
-      _SidebarDestination(
-        icon: Icons.info_outline,
-        selectedIcon: Icons.info,
-        label: loc.get('about'),
-      ),
+      _SidebarDestination(icon: Icons.info_outline, label: loc.get('about')),
     ];
 
-    return SizedBox(
-      width: width,
+    return Container(
+      key: const ValueKey('shell-navigation'),
+      width: compact ? 52 : width,
+      padding: const EdgeInsets.fromLTRB(0, 4, 4, 20),
       child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 32, 18, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const _SidebarLogo(),
-              const SizedBox(height: 24),
-              for (var index = 0; index < destinations.length; index++) ...[
-                _SidebarItem(
-                  destination: destinations[index],
-                  selected: selectedIndex == index,
-                  onTap: () => onDestinationSelected(index),
+        child: LayoutBuilder(
+          builder: (context, bounds) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: bounds.maxHeight),
+              child: IntrinsicHeight(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (
+                      var index = 0;
+                      index < destinations.length;
+                      index++
+                    ) ...[
+                      if (index == 5) const Spacer(),
+                      _SidebarItem(
+                        key: ValueKey('nav-$index'),
+                        compact: compact,
+                        destination: destinations[index],
+                        selected: selectedIndex == index,
+                        onTap: () => onDestinationSelected(index),
+                      ),
+                      const SizedBox(height: 4),
+                    ],
+                  ],
                 ),
-                if (index != destinations.length - 1) const SizedBox(height: 7),
-              ],
-            ],
+              ),
+            ),
           ),
         ),
       ),
@@ -214,24 +168,22 @@ class _Sidebar extends StatelessWidget {
 }
 
 class _SidebarDestination {
-  const _SidebarDestination({
-    required this.icon,
-    required this.selectedIcon,
-    required this.label,
-  });
+  const _SidebarDestination({required this.icon, required this.label});
 
   final IconData icon;
-  final IconData selectedIcon;
   final String label;
 }
 
 class _SidebarItem extends StatelessWidget {
   const _SidebarItem({
+    super.key,
+    required this.compact,
     required this.destination,
     required this.selected,
     required this.onTap,
   });
 
+  final bool compact;
   final _SidebarDestination destination;
   final bool selected;
   final VoidCallback onTap;
@@ -240,50 +192,78 @@ class _SidebarItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final foreground = selected
-        ? colorScheme.onPrimaryContainer
+        ? Concentric.link
         : colorScheme.onSurfaceVariant;
 
-    return Tooltip(
-      message: destination.label,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOut,
-            height: 50,
-            padding: const EdgeInsets.symmetric(horizontal: 13),
-            decoration: BoxDecoration(
-              color: selected
-                  ? colorScheme.primaryContainer.withValues(alpha: 0.7)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  selected ? destination.selectedIcon : destination.icon,
-                  size: 22,
-                  color: foreground,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    destination.label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: foreground,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      height: 1.08,
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Tooltip(
+        message: destination.label,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: Concentric.wellRadius,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: Concentric.transition,
+              curve: Concentric.curve,
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: selected ? Concentric.selected : Colors.transparent,
+                borderRadius: Concentric.wellRadius,
+              ),
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    left: -10,
+                    child: AnimatedContainer(
+                      duration: Concentric.transition,
+                      curve: Concentric.curve,
+                      width: 3,
+                      height: selected ? 18 : 0,
+                      decoration: const BoxDecoration(
+                        color: Concentric.link,
+                        borderRadius: Concentric.microRadius,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                  compact
+                      ? Center(
+                          child: Icon(
+                            destination.icon,
+                            size: 20,
+                            color: foreground,
+                          ),
+                        )
+                      : Row(
+                          children: [
+                            Icon(destination.icon, size: 20, color: foreground),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                destination.label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelMedium
+                                    ?.copyWith(
+                                      color: foreground,
+                                      fontSize: 14,
+                                      fontWeight: selected
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      height: 1.2,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
+                ],
+              ),
             ),
           ),
         ),
@@ -328,6 +308,10 @@ class _PreviewShellState extends State<_PreviewShell> {
   StreamSubscription<AppEvent>? _eventSubscription;
 
   int _selectedIndex = 0;
+  final _gamesKey = GlobalKey<MyGamesScreenState>();
+  AsyncSnapshot<GameProfileList> _library = const AsyncSnapshot.waiting();
+  RoomSummary? _roomSummary;
+  int _modeRequestId = 0;
   String? _roomConnectionMode;
   RoomConnectionPrefill? _roomConnectionPrefill;
   int _roomConnectionPrefillSeq = 0;
@@ -363,7 +347,7 @@ class _PreviewShellState extends State<_PreviewShell> {
     );
     _settingsClient = widget.settingsClient ?? _mockClient;
     _doctorClient = widget.doctorClient ?? _client;
-    _exitBackendClient = widget.exitBackendClient ?? _httpClient;
+    _exitBackendClient = widget.exitBackendClient ?? _client;
     _ownsBackendProcessManager = widget.backendProcessManager == null;
     _backendProcessManager =
         widget.backendProcessManager ?? BackendProcessManager();
@@ -372,6 +356,17 @@ class _PreviewShellState extends State<_PreviewShell> {
     _exitCoordinator = GracefulExitCoordinator(
       client: _exitBackendClient,
       stopOwnedBackend: _backendProcessManager.stop,
+      noBackendThisSession: () =>
+          identical(_exitBackendClient, _httpClient) &&
+          identical(_client, _httpClient) &&
+          _backendProcessManager.error == 'backend_not_found' &&
+          !_backendProcessManager.starting &&
+          !_backendProcessManager.online &&
+          !_backendProcessManager.startedByUs &&
+          _httpClient.neverReachedBackend,
+      nicWriteInProgress: () =>
+          _exitBackendClient is HttpBackendClient &&
+          _exitBackendClient.nicWriteInProgress,
     );
     _windowCloseGateway.setCloseRequestHandler(_handleCloseRequested);
     _eventSubscription = _settingsClient.streamEvents().listen((event) {
@@ -414,91 +409,17 @@ class _PreviewShellState extends State<_PreviewShell> {
   Future<void> _handleCloseRequested() async {
     if (_closeInProgress || !mounted) return;
     _closeInProgress = true;
-    final restoringManagedChanges = ValueNotifier<bool>(false);
-
-    unawaited(
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => ValueListenableBuilder<bool>(
-          valueListenable: restoringManagedChanges,
-          builder: (context, restoring, _) => AlertDialog(
-            key: const Key('graceful-exit-progress-dialog'),
-            title: Text(
-              restoring
-                  ? 'Restoring managed NIC changes before exit...'
-                  : 'Checking managed NIC changes before exit...',
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const LinearProgressIndicator(),
-                const SizedBox(height: 14),
-                Text(
-                  restoring
-                      ? 'Co-opWinG is removing current-session managed '
-                            'Secondary IP changes.'
-                      : 'Co-opWinG is checking current-session managed '
-                            'markers.',
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    await Future<void>.delayed(Duration.zero);
-
-    final result = await _exitCoordinator.prepareForClose(
-      onManagedChangesFound: () {
-        restoringManagedChanges.value = true;
-      },
-    );
-    if (!mounted) {
-      restoringManagedChanges.dispose();
-      return;
-    }
-    Navigator.of(context, rootNavigator: true).pop();
-    restoringManagedChanges.dispose();
-
-    if (result.canClose) {
-      await _windowCloseGateway.closeNow();
-      return;
-    }
-
-    final forceClose = await showDialog<bool>(
+    final decision = await showDialog<ExitDecision>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        key: const Key('graceful-exit-warning-dialog'),
-        title: const Text('Managed NIC changes may remain.'),
-        content: const Text(
-          'Co-opWinG could not confirm cleanup before exit.\n\n'
-          'Please reopen NIC Safety or check Windows network settings before '
-          'continuing.',
-        ),
-        actions: [
-          TextButton(
-            key: const Key('graceful-exit-cancel-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel close'),
-          ),
-          FilledButton(
-            key: const Key('graceful-exit-force-button'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Force close'),
-          ),
-        ],
-      ),
+      builder: (_) => ExitDialog(coordinator: _exitCoordinator),
     );
-
-    if (forceClose == true) {
-      await _exitCoordinator.forceClose();
+    if (!mounted) return;
+    if (decision == ExitDecision.ready || decision == ExitDecision.force) {
+      if (decision == ExitDecision.force) await _exitCoordinator.forceClose();
       await _windowCloseGateway.closeNow();
       return;
     }
-
     _closeInProgress = false;
     await _windowCloseGateway.cancelClose();
   }
@@ -569,86 +490,6 @@ class _PreviewShellState extends State<_PreviewShell> {
     });
   }
 
-  /// Wraps a sidebar page in its layout chrome.
-  ///
-  /// Index 0 (Home) is centred in a large rounded panel; index 5 (About) is
-  /// rendered without the panel decoration; all other pages share the
-  /// rounded panel layout. The wrapping is applied per-page so that all
-  /// pages can live simultaneously inside an [IndexedStack] (keep-alive)
-  /// while preserving the original visual treatment of each tab.
-  Widget _wrapPageForLayout(
-    int index,
-    Widget page,
-    BoxConstraints constraints,
-  ) {
-    // About (index 5): no panel decoration.
-    if (index == 5) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-        child: Align(alignment: const Alignment(0, -0.15), child: page),
-      );
-    }
-
-    // Home (index 0): centred large panel.
-    if (index == 0) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(8, 28, 28, 28),
-        child: Align(
-          alignment: Alignment.center,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: constraints.maxWidth < 1040
-                  ? constraints.maxWidth
-                  : 1040,
-              maxHeight: constraints.maxHeight < 640
-                  ? constraints.maxHeight
-                  : 640,
-            ),
-            child: _decoratedPanel(page),
-          ),
-        ),
-      );
-    }
-
-    // All other pages: standard rounded panel.
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 16, 16, 16),
-      child: Align(
-        alignment: const Alignment(0, -0.15),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: constraints.maxHeight),
-          child: _decoratedPanel(page),
-        ),
-      ),
-    );
-  }
-
-  Widget _decoratedPanel(Widget child) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.92),
-        borderRadius: const BorderRadius.horizontal(
-          left: Radius.circular(32),
-          right: Radius.circular(16),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 16,
-            offset: const Offset(-2, 2),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.horizontal(
-          left: Radius.circular(32),
-          right: Radius.circular(16),
-        ),
-        child: child,
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final settings = _settings;
@@ -657,9 +498,18 @@ class _PreviewShellState extends State<_PreviewShell> {
       // 0 Home
       HomeScreen(
         health: health,
+        room: _roomSummary,
+        library: _library,
+        onAddGame: () => _gamesKey.currentState?.addGame(),
+        onRetry: () => _gamesKey.currentState?.reloadLibrary(),
         onNavigateMyGames: () => setState(() => _selectedIndex = 1),
+        onShowGame: (id) {
+          setState(() => _selectedIndex = 1);
+          _gamesKey.currentState?.showGame(id);
+        },
         onNavigateRoomConnection: (mode) {
           setState(() {
+            _modeRequestId++;
             _roomConnectionMode = mode;
             _selectedIndex = 2;
           });
@@ -667,7 +517,9 @@ class _PreviewShellState extends State<_PreviewShell> {
       ),
       // 1 My Games
       MyGamesScreen(
+        key: _gamesKey,
         client: _client,
+        onLibraryChanged: (library) => setState(() => _library = library),
         onUsePortInRoomConnection: _usePortInRoomConnection,
       ),
       // 2 Room Connection
@@ -677,6 +529,12 @@ class _PreviewShellState extends State<_PreviewShell> {
         backendApiPort: settings?.backendApiPort ?? 21520,
         onRunDiagnostics: _runDoctor,
         initialMode: _roomConnectionMode,
+        modeRequestId: _modeRequestId,
+        onSummaryChanged: (summary) {
+          if (mounted && _roomSummary != summary) {
+            setState(() => _roomSummary = summary);
+          }
+        },
         prefill: _roomConnectionPrefill,
       ),
       // 3 Network Diagnostics
@@ -697,41 +555,40 @@ class _PreviewShellState extends State<_PreviewShell> {
     ];
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF7F2E8),
-      body: Row(
-        children: [
-          _Sidebar(
-            selectedIndex: _selectedIndex,
-            onDestinationSelected: (index) {
-              setState(() => _selectedIndex = index);
-            },
-          ),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      // Keep every top-level sidebar page alive across tab
-                      // switches via IndexedStack. Each page's State (room /
-                      // lobby / current-session / NIC candidate input) is
-                      // preserved instead of being disposed and rebuilt when
-                      // the user navigates away and back.
-                      return IndexedStack(
-                        index: _selectedIndex,
-                        sizing: StackFit.expand,
-                        children: [
-                          for (var index = 0; index < pages.length; index++)
-                            _wrapPageForLayout(
-                              index,
-                              pages[index],
-                              constraints,
-                            ),
-                        ],
-                      );
-                    },
-                  ),
-          ),
-        ],
+      backgroundColor: Concentric.canvas,
+      body: Padding(
+        padding: const EdgeInsets.only(left: Concentric.gap),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _Sidebar(
+              selectedIndex: _selectedIndex,
+              onDestinationSelected: (index) {
+                setState(() => _selectedIndex = index);
+              },
+            ),
+            const SizedBox(width: Concentric.inset),
+            Expanded(
+              child: DecoratedBox(
+                key: const ValueKey('shell-content'),
+                decoration: Concentric.panel,
+                child: Material(
+                  borderRadius: Concentric.shellRadius,
+                  clipBehavior: Clip.antiAlias,
+                  color: Concentric.surface,
+                  child: _loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : IndexedStack(
+                          // Keep tab state and form inputs alive during navigation.
+                          index: _selectedIndex,
+                          sizing: StackFit.expand,
+                          children: pages,
+                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

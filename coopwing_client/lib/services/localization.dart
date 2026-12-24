@@ -58,6 +58,9 @@ class Localization extends ChangeNotifier {
     notifyListeners();
   }
 
+  String format(String key, Map<String, String> values) =>
+      get(key).replaceAllMapped(RegExp(r'\{(\w+)\}'), (m) => values[m[1]] ?? m[0]!);
+
   String get(String key) {
     final translations = _localizedValues[_language];
     return translations?[key] ?? key;
@@ -65,10 +68,54 @@ class Localization extends ChangeNotifier {
 
   static const Map<Language, Map<String, String>> _localizedValues = {
     Language.zh: {
+      // Desktop dialogs and system messages
+      'exitCheck': '正在检查网卡设置',
+      'exitCheckBody': '正在确认本次会话是否更改了网卡设置。',
+      'exitRestore': '正在恢复网卡设置',
+      'exitRestoreBody': '正在撤销本次会话托管的辅助 IP 或共存设置，请稍候。',
+      'exitResidual': '仍有网卡更改未清理',
+      'exitResidualBody': '复查时仍有托管记录。请取消退出，在「房间连接 → 高级」中检查网卡并恢复更改。直接退出可能会保留这些设置。',
+      'exitUnknown': '无法确认网卡状态',
+      'exitUnknownBody': '请取消退出，检查本地后端和网卡设置后重试。直接退出可能会留下未恢复的更改。',
+      'exitUnavailable': '无法读取本次会话的网卡记录。',
+      'exitInvalid': '网卡记录不完整，已停止自动恢复。',
+      'exitBusy': '网卡操作尚未完成，请稍后再试。',
+      'exitTimeout': '恢复请求超时，操作可能仍在进行。',
+      'exitFailed': '未能验证恢复结果。',
+      'exitCancel': '取消退出',
+      'exitForce': '仍然退出',
+      'deleteGameQuestion': '要从游戏库移除「{name}」吗？游戏文件会保留。',
+      'noticeUnavailable': '预览版暂不支持「{action}」。',
+      'noticeApplyFailed': '无法应用推荐配置。已保留扫描结果和建议，请检查后重试。',
+      'noticeAudio': '无法播放音效，请检查音频输出。',
+      'noticeDoctor': '当前预览版的本地后端暂不支持网络诊断。',
+      'noticeGeneric': '操作未完成，请检查当前状态后重试。',
+      'noticeOffline': '本地后端未连接。请稍后重试，或检查 logs/backend.log。',
+      'noticeTimeout': '本地后端响应超时。操作可能仍在进行，请刷新状态后再试。',
+      'noticeInvalid': '后端返回的数据不完整，请刷新状态后重试。',
+      'noticeMissingGame': '游戏记录已不存在，请刷新游戏库。',
+      'noticeMissingSession': '找不到当前会话，请刷新房间状态。',
+      'noticeHost': '请输入有效的服务器地址。',
+      'noticeHttp': '本地后端返回了错误，请检查后端状态。',
+      'reportFile': '文件',
+      'reportCreated': '创建时间',
+      'reportSize': '文件大小',
+      'reportType': '类型',
+      'reportSummaryPath': '摘要路径',
+      'reportZipPath': '压缩包路径',
+      'reportBytes': '{size} 字节',
+      'stateDisabled': '已禁用',
+      'skipSourceTrue': '是',
+      'profileMode': '转发模式',
+      'profileProtocol': '协议',
+      'profilePorts': '预期端口',
+      'profileAuto': '自动',
+      'noticeDelete': '删除失败，游戏仍保留在列表中。',
+      'noticeInvalidInput': '请检查输入后再试。',
       // General UI
       'app_title': 'Co-opWinG',
       'app_subtitle':
-          'Co-opWinG v0.6 Preview / Generic TCP+UDP Bundle / 通用 TCP+UDP 组合模式',
+          'Co-opWinG v0.6.1 Preview / Generic TCP+UDP Bundle / 通用 TCP+UDP 组合模式',
       'bundle_preview_summary':
           '默认组合模式会启动 TCP 转发、UDP 转发，并尝试转发 UDP 广播/LAN 发现流量；不保证所有游戏房间可见。',
       'version': '版本',
@@ -76,6 +123,8 @@ class Localization extends ChangeNotifier {
       'my_games': '我的游戏',
       'doctor': '网络诊断',
       'settings': '设置',
+      'active_light_theme': '暖白',
+      'relay_address': '中继服务器',
       'about': '关于',
       'add_game': '添加游戏',
       'detectRunningGames': '检测正在运行的 Steam 游戏/应用',
@@ -146,7 +195,7 @@ class Localization extends ChangeNotifier {
       'server_connectivity': '服务器连通性',
       'nat_reachability': 'NAT / 可达性',
       'recommendations': '诊断建议',
-      'diagnostics_help': '如果你看不懂，请找开发者或加入群 <占位符>。',
+      'diagnostics_help': '需要帮助解读报告时，可以联系开发者。',
 
       // Settings screen
       'server_configuration': '服务器配置',
@@ -232,7 +281,7 @@ class Localization extends ChangeNotifier {
       // Disclaimer
       'disclaimer_title': '免责声明',
       'disclaimer_1':
-          '这是 Co-opWinG v0.6 Preview，当前主要验证 Generic TCP+UDP Bundle 与 relay-only 多人房间流程。',
+          '这是 Co-opWinG v0.6.1 Preview，当前主要验证 Generic TCP+UDP Bundle 与 relay-only 多人房间流程。',
       'disclaimer_2': '本工具不会修改游戏文件。',
       'disclaimer_3': '本工具不会修改系统网络设置。',
       'disclaimer_4': '网络诊断报告可能包含本机网络信息，分享前请自行检查。',
@@ -257,7 +306,7 @@ class Localization extends ChangeNotifier {
       'mock_backend_client': '模拟后端',
       'room_connection': '房间连接',
       'room_connection_desc':
-          '通过本地后端创建或加入 v0.6 Preview 房间；默认使用通用 TCP+UDP 组合模式。',
+          '通过本地后端创建或加入 v0.6.1 Preview 房间；默认使用通用 TCP+UDP 组合模式。',
       'create_room': '创建房间',
       'join_room': '加入房间',
       'preview_udp_game': '添加游戏 / 端口检测',
@@ -335,10 +384,23 @@ class Localization extends ChangeNotifier {
       'advancedTabLabel': '高级',
       'room_entry_subtitle': '创建或加入 relay-only 多人房间。',
       'preview_status_note':
-          'Co-opWinG v0.6 Preview。默认组合模式包含 TCP 转发、UDP 转发及尽力而为的 UDP 广播/LAN 发现转发；不保证所有游戏房间可见。',
+          'Co-opWinG v0.6.1 Preview。默认组合模式包含 TCP 转发、UDP 转发及尽力而为的 UDP 广播/LAN 发现转发；不保证所有游戏房间可见。',
       'home_short_warning':
           'Generic TCP+UDP Bundle 默认同时转发 TCP、UDP，并尝试转发 UDP 广播/LAN 发现流量；不保证所有游戏房间可见。',
-      'home_chinese_name_easter_egg': '中文名可能是合翼卫？ 卫什么啊，何意味啊。',
+      'home_welcome': '今天想和谁一起玩？',
+      'home_create_hint': '把房间 ID 发给朋友，邀请他们一起玩。',
+      'home_join_hint': '输入朋友发来的房间 ID。',
+      'home_online': '本地后端已连接',
+      'home_offline': '本地后端未连接',
+      'home_return_room': '返回房间',
+      'home_view_all': '查看全部',
+      'home_empty': '把常玩的游戏添加到这里',
+      'home_empty_hint': '选择游戏的 .exe 文件，方便下次联机。',
+      'home_unavailable': '暂时无法读取游戏库',
+      'home_unavailable_hint': '请检查本地后端连接，然后重试。',
+      'home_retry': '重试',
+      'home_game_hint': '在「我的游戏」中查看',
+      'home_chinese_name_easter_egg': '合翼卫？卫什么啊？何意味啊。',
       'room_panel_title': '创建 / 加入房间',
       'room_panel_subtitle': '本地后端：自动管理（127.0.0.1:21520）',
       'refresh_health': '刷新后端状态',
@@ -701,9 +763,53 @@ class Localization extends ChangeNotifier {
       'lowConfidencePortsAdvanced': '低可信端口（高级，仅供参考）',
     },
     Language.en: {
+      // Desktop dialogs and system messages
+      'exitCheck': 'Checking network adapter settings',
+      'exitCheckBody': 'Checking for network changes managed by this session.',
+      'exitRestore': 'Restoring network adapter settings',
+      'exitRestoreBody': 'Undoing the secondary IP or coexistence settings managed by this session.',
+      'exitResidual': 'Managed network changes remain',
+      'exitResidualBody': 'A follow-up check still found managed changes. Cancel and review the adapter under Room Connection → Advanced. Exiting now may leave these settings in place.',
+      'exitUnknown': 'Could not verify network settings',
+      'exitUnknownBody': 'Cancel and check the local backend and network adapter before retrying. Exiting now may leave changes in place.',
+      'exitUnavailable': 'Could not read this session’s network records.',
+      'exitInvalid': 'The network records are incomplete. Automatic restoration stopped.',
+      'exitBusy': 'A network operation is still pending. Wait for it to finish.',
+      'exitTimeout': 'The restore request timed out and may still be running.',
+      'exitFailed': 'The restore result could not be verified.',
+      'exitCancel': 'Cancel close',
+      'exitForce': 'Exit anyway',
+      'deleteGameQuestion': 'Remove “{name}” from your library? The game files will be kept.',
+      'noticeUnavailable': '{action} is unavailable in this preview.',
+      'noticeApplyFailed': 'Could not apply the recommended profile. Your scans and recommendation are still available.',
+      'noticeAudio': 'Could not play the sound. Check your audio output.',
+      'noticeDoctor': 'The local backend does not support network diagnostics in this preview.',
+      'noticeGeneric': 'The operation did not complete. Check the current state and try again.',
+      'noticeOffline': 'Backend offline. Try again shortly or check logs/backend.log.',
+      'noticeTimeout': 'The backend request timed out. It may still be running. Please refresh sessions/status before retrying.',
+      'noticeInvalid': 'The backend response was incomplete. Refresh the status and try again.',
+      'noticeMissingGame': 'This game is no longer in your library. Refresh the list.',
+      'noticeMissingSession': 'Session not found. Refresh the room status.',
+      'noticeHost': 'Enter a valid server address.',
+      'noticeHttp': 'The local backend returned an error. Check its status.',
+      'reportFile': 'File',
+      'reportCreated': 'Created',
+      'reportSize': 'Size',
+      'reportType': 'Type',
+      'reportSummaryPath': 'Summary path',
+      'reportZipPath': 'Archive path',
+      'reportBytes': '{size} bytes',
+      'stateDisabled': 'disabled',
+      'skipSourceTrue': 'True',
+      'profileMode': 'Adapter mode',
+      'profileProtocol': 'Protocol',
+      'profilePorts': 'Expected ports',
+      'profileAuto': 'Automatic',
+      'noticeDelete': 'Could not delete this game. It remains in your library.',
+      'noticeInvalidInput': 'Check your input and try again.',
       // General UI
       'app_title': 'Co-opWinG',
-      'app_subtitle': 'Co-opWinG v0.6 Preview / Generic TCP+UDP Bundle',
+      'app_subtitle': 'Co-opWinG v0.6.1 Preview / Generic TCP+UDP Bundle',
       'bundle_preview_summary':
           'Default Bundle mode starts TCP forwarding, UDP forwarding, and best-effort UDP Broadcast/LAN Discovery forwarding. LAN room visibility is not guaranteed.',
       'version': 'Version',
@@ -711,6 +817,8 @@ class Localization extends ChangeNotifier {
       'my_games': 'My Games',
       'doctor': 'Doctor',
       'settings': 'Settings',
+      'active_light_theme': 'Warm light',
+      'relay_address': 'Relay server',
       'about': 'About',
       'add_game': 'Add Game',
       'detectRunningGames': 'Detect running Steam games/apps',
@@ -789,7 +897,7 @@ class Localization extends ChangeNotifier {
       'nat_reachability': 'NAT / Reachability',
       'recommendations': 'Recommendations',
       'diagnostics_help':
-          'If you do not understand the report, ask the developer or join the group <placeholder>.',
+          'Contact the developer if you need help reading the report.',
 
       // Settings screen
       'server_configuration': 'Server Configuration',
@@ -888,7 +996,7 @@ class Localization extends ChangeNotifier {
       // Disclaimer
       'disclaimer_title': 'Disclaimer',
       'disclaimer_1':
-          'This is Co-opWinG v0.6 Preview, focused on Generic TCP+UDP Bundle and relay-only multi-peer room flows.',
+          'This is Co-opWinG v0.6.1 Preview, focused on Generic TCP+UDP Bundle and relay-only multi-peer room flows.',
       'disclaimer_2': 'This tool does not modify game files.',
       'disclaimer_3': 'This tool does not modify system network settings.',
       'disclaimer_4':
@@ -914,7 +1022,7 @@ class Localization extends ChangeNotifier {
       'mock_backend_client': 'MockBackendClient',
       'room_connection': 'Room Connection',
       'room_connection_desc':
-          'Create or join a v0.6 Preview room through the local backend. Generic TCP+UDP Bundle is the default mode.',
+          'Create or join a v0.6.1 Preview room through the local backend. Generic TCP+UDP Bundle is the default mode.',
       'create_room': 'Create Room',
       'join_room': 'Join Room',
       'preview_udp_game': 'Add Game / Port Detection',
@@ -996,10 +1104,23 @@ class Localization extends ChangeNotifier {
       'advancedTabLabel': 'Advanced',
       'room_entry_subtitle': 'Create or join a relay-only multi-peer room.',
       'preview_status_note':
-          'Co-opWinG v0.6 Preview. Default Bundle mode includes TCP forwarding, UDP forwarding, and best-effort UDP Broadcast/LAN Discovery forwarding. LAN room visibility is not guaranteed.',
+          'Co-opWinG v0.6.1 Preview. Default Bundle mode includes TCP forwarding, UDP forwarding, and best-effort UDP Broadcast/LAN Discovery forwarding. LAN room visibility is not guaranteed.',
       'home_short_warning':
           'Generic TCP+UDP Bundle forwards TCP, UDP, and attempts UDP Broadcast/LAN Discovery forwarding. LAN room visibility is not guaranteed.',
-      'home_chinese_name_easter_egg': '中文名可能是合翼卫？ 卫什么啊，何意味啊。',
+      'home_welcome': 'Who’s joining you today?',
+      'home_create_hint': 'Share the room ID to invite your friends.',
+      'home_join_hint': 'Enter the room ID a friend sent you.',
+      'home_online': 'Local backend connected',
+      'home_offline': 'Local backend offline',
+      'home_return_room': 'Return to room',
+      'home_view_all': 'View all',
+      'home_empty': 'Keep your favorite games here',
+      'home_empty_hint': 'Choose a game’s .exe file to add it to your library.',
+      'home_unavailable': 'Game library unavailable',
+      'home_unavailable_hint': 'Check the local backend connection and try again.',
+      'home_retry': 'Retry',
+      'home_game_hint': 'Show in My Games',
+      'home_chinese_name_easter_egg': '合翼卫？卫什么啊？何意味啊。',
       'room_panel_title': 'Create / Join Room',
       'room_panel_subtitle':
           'Local backend: managed automatically (127.0.0.1:21520)',

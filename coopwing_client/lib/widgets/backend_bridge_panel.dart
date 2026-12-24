@@ -1,6 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../widgets/desktop_dialog.dart';
+
+import '../design/concentric.dart';
+import 'status_chip.dart';
 import 'package:flutter/services.dart';
 
 import '../models/adapter_traffic_rate.dart';
@@ -10,6 +14,9 @@ import '../models/room_connection_prefill.dart';
 import '../services/backend_client.dart';
 import '../services/localization.dart';
 import 'nic_safety_panel.dart';
+
+/// Read-only summary for the home screen. No independent session polling.
+typedef RoomSummary = ({bool online, bool active, String? roomId});
 
 enum _SessionMode { create, join }
 
@@ -26,6 +33,8 @@ class BackendBridgePanel extends StatefulWidget {
     this.backendApiPort = defaultBackendHttpPort,
     this.leadingContent,
     this.initialMode,
+    this.modeRequestId = 0,
+    this.onSummaryChanged,
     this.prefill,
   });
 
@@ -48,6 +57,8 @@ class BackendBridgePanel extends StatefulWidget {
 
   /// Pre-select 'create' or 'join' mode. Ignored if null.
   final String? initialMode;
+  final int modeRequestId;
+  final ValueChanged<RoomSummary>? onSummaryChanged;
 
   /// UI-only prefill from My Games. It fills local form fields but never
   /// starts, creates, joins, or mutates protocol/session state.
@@ -168,9 +179,16 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
   @override
   void didUpdateWidget(covariant BackendBridgePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialMode != widget.initialMode &&
+    // Explicit home shortcuts can request the same mode repeatedly.
+    // Ordinary sidebar navigation must preserve the selected tab and draft.
+    final homeRequest = oldWidget.modeRequestId != widget.modeRequestId;
+    if (homeRequest) _roomTabIndex = 0;
+    if ((homeRequest || oldWidget.initialMode != widget.initialMode) &&
         widget.initialMode != null &&
-        !_busy &&
+        (!_busy ||
+            (homeRequest &&
+                _pendingActionText == null &&
+                !_waitingForBackend)) &&
         !_sessionStatusIsActive) {
       _mode = widget.initialMode == 'join'
           ? _SessionMode.join
@@ -248,154 +266,150 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
     final scheme = Theme.of(context).colorScheme;
     final loc = Localization();
 
-    final roomConnectionCard = Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    final roomContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _RoomConnectionHeader(
+          health: _health,
+          busy: _busy,
+          waitingForBackend: _waitingForBackend,
+          onRefresh: () => _checkHealth(),
+        ),
+        if (_pendingActionText != null) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                _pendingActionText!,
+                style: TextStyle(fontSize: 13, color: scheme.primary),
+              ),
+            ],
+          ),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          DesktopNotice(systemMessage(_error!)),
+        ],
+        const SizedBox(height: 12),
+        // ---- Tab row ----
+        Wrap(
           children: [
-            _RoomConnectionHeader(
-              health: _health,
-              busy: _busy,
-              waitingForBackend: _waitingForBackend,
-              onRefresh: () => _checkHealth(),
+            _RoomTab(
+              label: loc.get('roomTabLabel'),
+              selected: _roomTabIndex == 0,
+              onTap: () => setState(() => _roomTabIndex = 0),
             ),
-            if (_pendingActionText != null) ...[
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    _pendingActionText!,
-                    style: TextStyle(fontSize: 13, color: scheme.primary),
-                  ),
-                ],
-              ),
-            ],
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              _ErrorBanner(error: _error!),
-            ],
-            const SizedBox(height: 10),
-            // ---- Tab row ----
-            Row(
-              children: [
-                _TabChip(
-                  label: loc.get('roomTabLabel'),
-                  selected: _roomTabIndex == 0,
-                  onTap: () => setState(() => _roomTabIndex = 0),
-                ),
-                const SizedBox(width: 8),
-                _TabChip(
-                  label: loc.get('advancedTabLabel'),
-                  selected: _roomTabIndex == 1,
-                  onTap: () => setState(() => _roomTabIndex = 1),
-                ),
-              ],
+            const SizedBox(width: 8),
+            _RoomTab(
+              label: loc.get('advancedTabLabel'),
+              selected: _roomTabIndex == 1,
+              onTap: () => setState(() => _roomTabIndex = 1),
             ),
-            const SizedBox(height: 14),
-            // ---- Tab content ----
-            if (_roomTabIndex == 0) ...[
-              // ═══ ROOM TAB ═══
-              if (_sessionStatusIsActive && session != null)
-                _ActiveSessionCard(
-                  session: session,
-                  health: _health,
-                  canStop: _canStop,
-                  onStop: _stopSession,
-                  onReset: _confirmResetDisplay,
-                  onCopyRoomId: _copyRoomId,
-                  onCopyGameAddress: _copyGameAddress,
-                  onCopyRelayRoot: _copyRelayRoot,
-                  trafficRate: _trafficRate,
-                )
-              else ...[
-                _ModeSelector(
-                  mode: _mode,
-                  enabled: !_busy,
-                  onChanged: (mode) => setState(() => _mode = mode),
-                ),
-                const SizedBox(height: 12),
-                _ModeForm(
-                  mode: _mode,
-                  playerNameController: _playerNameController,
-                  gameServerPortController: _gameServerPortController,
-                  roomController: _roomController,
-                  forceRelay: _forceRelay,
-                  forceRelayEnabled: !_busy,
-                  onForceRelayChanged: (value) {
-                    setState(() => _forceRelay = value);
-                  },
-                  canCreate: _canCreate,
-                  canJoin: _canJoin,
-                  onCreate: _createSession,
-                  onJoin: _joinSession,
-                ),
-              ],
-              if (!_backendOnline && !_busy) ...[
-                const SizedBox(height: 10),
-                Text(
-                  loc.get('backend_offline_note'),
-                  style: TextStyle(fontSize: 12, color: scheme.error),
-                ),
-              ],
-            ] else ...[
-              _PidPortDetectionSection(
-                pidController: _pidController,
-                candidates: _processPortCandidates,
-                selectedCandidate: _selectedProcessPortCandidate,
-                hint: _processPortHint,
-                controlsEnabled:
-                    _backendOnline && !_busy && !_sessionStatusIsActive,
-                onScan: _scanProcessPorts,
-                onSelected: (candidate) {
-                  setState(() {
-                    _selectedProcessPortCandidate = candidate;
-                    _processPortHint = null;
-                  });
-                },
-                onApply: _applySelectedProcessPort,
-              ),
-              const SizedBox(height: 14),
-              // ═══ ADVANCED TAB ═══
-              _LanDiscoverySection(
-                status: _lanDiscoveryStatus,
-                peers: _lanDiscoveryPeers,
-                backendOnline: _backendOnline,
-                busy: _busy,
-                onStart: _startLanDiscovery,
-                onStop: _stopLanDiscovery,
-                onRefreshPeers: _refreshLanDiscoveryPeers,
-              ),
-              const SizedBox(height: 14),
-              NicSafetyPanel(client: widget.client, enabled: _backendOnline),
-              const SizedBox(height: 14),
-              _AdvancedBackendSettingsSection(
-                backendHostController: _backendHostController,
-                backendPortController: _backendPortController,
-                serverHostController: _serverHostController,
-                serverPortController: _serverPortController,
-                serverUdpPortController: _serverUdpPortController,
-                gameServerHostController: _gameServerHostController,
-                gameServerPortController: _gameServerPortController,
-                adapterTargetHostController: _adapterTargetHostController,
-                adapterMode: _adapterMode,
-                onAdapterModeChanged: (mode) {
-                  setState(() => _adapterMode = mode);
-                },
-                controlsEnabled: !_busy && !_sessionStatusIsActive,
-              ),
-            ],
           ],
         ),
-      ),
+        const Divider(height: 1), const SizedBox(height: 16),
+        // ---- Tab content ----
+        if (_roomTabIndex == 0) ...[
+          // ═══ ROOM TAB ═══
+          if (_sessionStatusIsActive && session != null)
+            _ActiveSessionCard(
+              session: session,
+              health: _health,
+              canStop: _canStop,
+              onStop: _stopSession,
+              onReset: _confirmResetDisplay,
+              onCopyRoomId: _copyRoomId,
+              onCopyGameAddress: _copyGameAddress,
+              onCopyRelayRoot: _copyRelayRoot,
+              trafficRate: _trafficRate,
+            )
+          else ...[
+            _ModeSelector(
+              mode: _mode,
+              enabled: !_busy,
+              onChanged: (mode) => setState(() => _mode = mode),
+            ),
+            const SizedBox(height: 12),
+            _ModeForm(
+              mode: _mode,
+              playerNameController: _playerNameController,
+              gameServerPortController: _gameServerPortController,
+              roomController: _roomController,
+              forceRelay: _forceRelay,
+              forceRelayEnabled: !_busy,
+              onForceRelayChanged: (value) {
+                setState(() => _forceRelay = value);
+              },
+              canCreate: _canCreate,
+              canJoin: _canJoin,
+              onCreate: _createSession,
+              onJoin: _joinSession,
+            ),
+          ],
+          if (!_backendOnline &&
+              !_busy &&
+              _error?.code != 'BACKEND_OFFLINE') ...[
+            const SizedBox(height: 12),
+            Text(
+              loc.get('backend_offline_note'),
+              style: TextStyle(fontSize: 12, color: scheme.error),
+            ),
+          ],
+        ] else ...[
+          _PidPortDetectionSection(
+            pidController: _pidController,
+            candidates: _processPortCandidates,
+            selectedCandidate: _selectedProcessPortCandidate,
+            hint: _processPortHint,
+            controlsEnabled:
+                _backendOnline && !_busy && !_sessionStatusIsActive,
+            onScan: _scanProcessPorts,
+            onSelected: (candidate) {
+              setState(() {
+                _selectedProcessPortCandidate = candidate;
+                _processPortHint = null;
+              });
+            },
+            onApply: _applySelectedProcessPort,
+          ),
+          const SizedBox(height: 12),
+          // ═══ ADVANCED TAB ═══
+          _LanDiscoverySection(
+            status: _lanDiscoveryStatus,
+            peers: _lanDiscoveryPeers,
+            backendOnline: _backendOnline,
+            busy: _busy,
+            onStart: _startLanDiscovery,
+            onStop: _stopLanDiscovery,
+            onRefreshPeers: _refreshLanDiscoveryPeers,
+          ),
+          const SizedBox(height: 12),
+          NicSafetyPanel(client: widget.client, enabled: _backendOnline),
+          const SizedBox(height: 12),
+          _AdvancedBackendSettingsSection(
+            backendHostController: _backendHostController,
+            backendPortController: _backendPortController,
+            serverHostController: _serverHostController,
+            serverPortController: _serverPortController,
+            serverUdpPortController: _serverUdpPortController,
+            gameServerHostController: _gameServerHostController,
+            gameServerPortController: _gameServerPortController,
+            adapterTargetHostController: _adapterTargetHostController,
+            adapterMode: _adapterMode,
+            onAdapterModeChanged: (mode) {
+              setState(() => _adapterMode = mode);
+            },
+            controlsEnabled: !_busy && !_sessionStatusIsActive,
+          ),
+        ],
+      ],
     );
-
     final leading = widget.leadingContent;
 
     return Column(
@@ -411,22 +425,18 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
                   children: [
                     Expanded(flex: 35, child: leading),
                     const SizedBox(width: 18),
-                    Expanded(flex: 65, child: roomConnectionCard),
+                    Expanded(flex: 65, child: roomContent),
                   ],
                 );
               }
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  leading,
-                  const SizedBox(height: 18),
-                  roomConnectionCard,
-                ],
+                children: [leading, const SizedBox(height: 16), roomContent],
               );
             },
           )
         else
-          roomConnectionCard,
+          roomContent,
 
         // Full-width: Current Session (stopped sessions)
         if (session != null && !_sessionStatusIsActive) ...[
@@ -443,18 +453,13 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
         ],
 
         // Full-width: Logs / Details
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-            child: _LogsDetailsSection(
-              health: _health,
-              canReadSession: _canReadSession,
-              onRefreshStatus: _refreshSession,
-              onLoadLogs: _refreshLogs,
-              events: _events,
-            ),
-          ),
+        const Divider(height: 24),
+        _LogsDetailsSection(
+          health: _health,
+          canReadSession: _canReadSession,
+          onRefreshStatus: _refreshSession,
+          onLoadLogs: _refreshLogs,
+          events: _events,
         ),
       ],
     );
@@ -839,19 +844,11 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
       context: context,
       builder: (context) {
         final loc = Localization();
-        return AlertDialog(
-          title: Text(loc.get('reset_display_title')),
+        return DesktopConfirmation(
+          title: loc.get('reset_display_title'),
           content: Text(loc.get('reset_display_body')),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: Text(loc.get('cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: Text(loc.get('reset')),
-            ),
-          ],
+          confirmLabel: loc.get('reset'),
+          icon: Icons.restart_alt,
         );
       },
     );
@@ -995,6 +992,13 @@ class _BackendBridgePanelState extends State<BackendBridgePanel> {
 
   void _syncSessionPolling() {
     if (_busy) return;
+    if (mounted) {
+      widget.onSummaryChanged?.call((
+        online: _backendOnline,
+        active: _sessionStatusIsActive,
+        roomId: _sessionStatusIsActive ? _session?.roomId : null,
+      ));
+    }
     final active = _session;
     if (_backendOnline &&
         active != null &&
@@ -1264,35 +1268,51 @@ class _RoomConnectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final loc = Localization();
-    return Row(
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 16,
+      runSpacing: 8,
       children: [
-        Icon(Icons.meeting_room_outlined, color: scheme.primary),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                loc.get('room_panel_title'),
-                style: Theme.of(context).textTheme.titleLarge,
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.dns_outlined, color: scheme.primary),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    loc.get('room_panel_title'),
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    loc.get('room_panel_subtitle'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                loc.get('room_panel_subtitle'),
-                style: TextStyle(
-                  color: scheme.onSurfaceVariant,
-                  fontFamily: 'monospace',
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
-        _HealthBadge(health: health, waitingForBackend: waitingForBackend),
-        const SizedBox(width: 8),
-        IconButton(
-          tooltip: loc.get('refresh_health'),
-          onPressed: busy ? null : onRefresh,
-          icon: const Icon(Icons.refresh),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: _HealthBadge(
+                health: health,
+                waitingForBackend: waitingForBackend,
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: loc.get('refresh_health'),
+              onPressed: busy ? null : onRefresh,
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
         ),
       ],
     );
@@ -1313,21 +1333,27 @@ class _ModeSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final loc = Localization();
-    return SegmentedButton<_SessionMode>(
-      segments: [
-        ButtonSegment<_SessionMode>(
-          value: _SessionMode.create,
-          icon: const Icon(Icons.add_circle_outline),
-          label: Text(loc.get('create_room')),
-        ),
-        ButtonSegment<_SessionMode>(
-          value: _SessionMode.join,
-          icon: const Icon(Icons.login),
-          label: Text(loc.get('join_room')),
-        ),
-      ],
-      selected: {mode},
-      onSelectionChanged: enabled ? (values) => onChanged(values.single) : null,
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: SegmentedButton<_SessionMode>(
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment<_SessionMode>(
+            value: _SessionMode.create,
+            icon: const Icon(Icons.add_circle_outline),
+            label: Text(loc.get('create_room')),
+          ),
+          ButtonSegment<_SessionMode>(
+            value: _SessionMode.join,
+            icon: const Icon(Icons.login),
+            label: Text(loc.get('join_room')),
+          ),
+        ],
+        selected: {mode},
+        onSelectionChanged: enabled
+            ? (values) => onChanged(values.single)
+            : null,
+      ),
     );
   }
 }
@@ -1359,89 +1385,21 @@ class _ModeForm extends StatelessWidget {
   final VoidCallback onCreate;
   final VoidCallback onJoin;
 
-  static const double _fieldWidth = 200;
-
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final loc = Localization();
     final isCreate = mode == _SessionMode.create;
     final enabled = isCreate ? canCreate : canJoin;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                isCreate ? Icons.add_circle_outline : Icons.login,
-                color: scheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                isCreate ? loc.get('create_room') : loc.get('join_room'),
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (isCreate)
-            Wrap(
-              key: const Key('create-basic-fields'),
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                SizedBox(
-                  width: _fieldWidth,
-                  child: _Field(
-                    controller: playerNameController,
-                    label: loc.get('player_name'),
-                    hintText: loc.get('player_name_hint'),
-                  ),
-                ),
-                SizedBox(
-                  width: _fieldWidth,
-                  child: _Field(
-                    key: const Key('create-game-port-field'),
-                    controller: gameServerPortController,
-                    label: loc.get('shared_game_port'),
-                    number: true,
-                    helperText: loc.get('game_server_port_hint'),
-                  ),
-                ),
-              ],
-            )
-          else ...[
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                SizedBox(
-                  width: _fieldWidth,
-                  child: _Field(
-                    controller: playerNameController,
-                    label: loc.get('player_name'),
-                    hintText: loc.get('player_name_hint'),
-                  ),
-                ),
-                SizedBox(
-                  width: _fieldWidth,
-                  child: _Field(
-                    key: const Key('join-room-id-field'),
-                    controller: roomController,
-                    label: loc.get('room_id'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 12),
-          CheckboxListTile(
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          const gap = 12.0;
+          final wide = bounds.maxWidth >= 480;
+          final fieldWidth = wide
+              ? (bounds.maxWidth - gap) / 2
+              : bounds.maxWidth;
+          final relay = CheckboxListTile(
             value: forceRelay,
             onChanged: forceRelayEnabled
                 ? (value) => onForceRelayChanged(value ?? true)
@@ -1450,19 +1408,65 @@ class _ModeForm extends StatelessWidget {
             dense: true,
             controlAffinity: ListTileControlAffinity.leading,
             title: Text(loc.get('force_relay')),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              onPressed: enabled ? (isCreate ? onCreate : onJoin) : null,
-              icon: Icon(isCreate ? Icons.add_circle_outline : Icons.login),
-              label: Text(
-                isCreate ? loc.get('create_room') : loc.get('join_room'),
-              ),
+          );
+          final action = FilledButton.icon(
+            onPressed: enabled ? (isCreate ? onCreate : onJoin) : null,
+            icon: Icon(isCreate ? Icons.add_circle_outline : Icons.login),
+            label: Text(
+              isCreate ? loc.get('create_room') : loc.get('join_room'),
             ),
-          ),
-        ],
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                key: isCreate ? const Key('create-basic-fields') : null,
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  SizedBox(
+                    width: fieldWidth,
+                    child: _Field(
+                      controller: playerNameController,
+                      label: loc.get('player_name'),
+                      hintText: loc.get('player_name_hint'),
+                    ),
+                  ),
+                  SizedBox(
+                    width: fieldWidth,
+                    child: isCreate
+                        ? _Field(
+                            key: const Key('create-game-port-field'),
+                            controller: gameServerPortController,
+                            label: loc.get('shared_game_port'),
+                            number: true,
+                            helperText: loc.get('game_server_port_hint'),
+                          )
+                        : _Field(
+                            key: const Key('join-room-id-field'),
+                            controller: roomController,
+                            label: loc.get('room_id'),
+                          ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: gap),
+              if (wide)
+                Row(
+                  children: [
+                    Expanded(child: relay),
+                    const SizedBox(width: gap),
+                    action,
+                  ],
+                )
+              else ...[
+                relay,
+                const SizedBox(height: gap),
+                SizedBox(width: double.infinity, child: action),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -1497,11 +1501,11 @@ class _ActiveSessionCard extends StatelessWidget {
     final loc = Localization();
     final adapterStatus = session.adapterStatus;
     final gameAddress = session.displayedGameAddress;
-    return Container(
-      padding: const EdgeInsets.all(14),
+    return Ink(
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        color: Concentric.well,
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1521,7 +1525,7 @@ class _ActiveSessionCard extends StatelessWidget {
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: scheme.primaryContainer.withValues(alpha: 0.36),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: Concentric.wellRadius,
             ),
             child: Row(
               children: [
@@ -1550,21 +1554,21 @@ class _ActiveSessionCard extends StatelessWidget {
             ),
           ),
           if (gameAddress != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _LocalGameConnectionSummary(
               session: session,
               gameAddress: gameAddress,
               onCopy: onCopyGameAddress,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _SessionConnectionSummary(session: session),
           ],
           if (_hasParticipantSummary(session)) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _SessionParticipantsSummary(session: session),
           ],
           if (session.error != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _SessionErrorNotice(error: session.error!),
           ],
           if (adapterStatus?.counters != null) ...[
@@ -1575,14 +1579,14 @@ class _ActiveSessionCard extends StatelessWidget {
               adapterStatus: adapterStatus,
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _AdvancedDiagnosticsExpansion(
             session: session,
             health: health,
             adapterStatus: adapterStatus,
             onCopyRelayRoot: onCopyRelayRoot,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Text(
             loc.get('relay_inactivity_note'),
             style: Theme.of(
@@ -1665,7 +1669,7 @@ class _SessionConnectionSummary extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1717,9 +1721,9 @@ class _SessionErrorNotice extends StatelessWidget {
       decoration: BoxDecoration(
         color: scheme.errorContainer.withValues(alpha: 0.28),
         border: Border.all(color: scheme.error.withValues(alpha: 0.36)),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
-      child: _Datum(label: loc.get('label_error'), value: error.message),
+      child: _Datum(label: loc.get('label_error'), value: systemMessage(error)),
     );
   }
 }
@@ -1749,11 +1753,11 @@ class _SessionSummary extends StatelessWidget {
     final loc = Localization();
     final adapterStatus = session.adapterStatus;
     final gameAddress = session.displayedGameAddress;
-    return Container(
-      padding: const EdgeInsets.all(14),
+    return Ink(
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        color: Concentric.well,
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1776,21 +1780,21 @@ class _SessionSummary extends StatelessWidget {
             onCopy: session.roomId == null ? null : onCopyRoomId,
           ),
           if (gameAddress != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _LocalGameConnectionSummary(
               session: session,
               gameAddress: gameAddress,
               onCopy: onCopyGameAddress,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _SessionConnectionSummary(session: session),
           ],
           if (_hasParticipantSummary(session)) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _SessionParticipantsSummary(session: session),
           ],
           if (session.error != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _SessionErrorNotice(error: session.error!),
           ],
           if (adapterStatus?.counters != null) ...[
@@ -1801,14 +1805,14 @@ class _SessionSummary extends StatelessWidget {
               adapterStatus: adapterStatus,
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _AdvancedDiagnosticsExpansion(
             session: session,
             health: health,
             adapterStatus: adapterStatus,
             onCopyRelayRoot: onCopyRelayRoot,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -1914,7 +1918,7 @@ class _AdvancedDiagnosticsExpansion extends StatelessWidget {
               if (session.error != null)
                 _Datum(
                   label: loc.get('label_error'),
-                  value: session.error!.message,
+                  value: systemMessage(session.error!),
                 ),
               if (session.protocolVersion != null)
                 _Datum(
@@ -1957,11 +1961,11 @@ class _AdvancedDiagnosticsExpansion extends StatelessWidget {
             ],
           ),
           if (_hasSecondaryIpInfo(session)) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _SecondaryIpDetails(session: session),
           ],
           if (adapterStatus != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _AdapterStatusDetails(
               session: session,
               adapterStatus: adapterStatus!,
@@ -1992,7 +1996,6 @@ class _ParticipantRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final loc = Localization();
-    final scheme = Theme.of(context).colorScheme;
     final isHost = participant.isHost || participant.playerId == hostPlayerId;
     final isCurrent =
         currentPlayerId != null && participant.playerId == currentPlayerId;
@@ -2004,8 +2007,8 @@ class _ParticipantRow extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        color: Concentric.well,
+        borderRadius: Concentric.wellRadius,
       ),
       child: Wrap(
         spacing: 8,
@@ -2200,7 +2203,7 @@ class _AdapterStatusDetails extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         _HelperText(text: loc.get('relay_address_warning')),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         Wrap(
           spacing: 10,
           runSpacing: 10,
@@ -2220,7 +2223,7 @@ class _AdapterStatusDetails extends StatelessWidget {
           ),
         ],
         if (adapterStatus.error != null) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -2355,7 +2358,9 @@ class _AdapterStatusDetails extends StatelessWidget {
                                 running
                                     ? Icons.check_circle_outline
                                     : Icons.error_outline,
-                                color: running ? Colors.green : Colors.red,
+                                color: running
+                                    ? Concentric.ok
+                                    : Concentric.danger,
                                 size: 16,
                               ),
                               const SizedBox(width: 8),
@@ -2486,7 +2491,7 @@ class _TrafficDetails extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         Text(
           loc.get('cumulative_packets'),
           style: Theme.of(context).textTheme.titleSmall,
@@ -2617,7 +2622,7 @@ class _BundleTrafficDetails extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
         ],
 
         // UDP gameplay
@@ -2663,7 +2668,7 @@ class _BundleTrafficDetails extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
         ],
 
         // Top-level gameplay total (only if rule counters aren't showing everything)
@@ -2694,7 +2699,7 @@ class _BundleTrafficDetails extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
         ],
 
         // LAN discovery helper
@@ -2837,7 +2842,7 @@ class _HighlightDatum extends StatelessWidget {
       decoration: BoxDecoration(
         color: scheme.primaryContainer.withValues(alpha: 0.28),
         border: Border.all(color: scheme.primary.withValues(alpha: 0.36)),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: Row(
         children: [
@@ -2935,7 +2940,7 @@ class _LanDiscoverySection extends StatelessWidget {
                 avatar: Icon(
                   Icons.circle,
                   size: 10,
-                  color: running ? Colors.teal : Colors.redAccent,
+                  color: running ? Concentric.ok : Concentric.danger,
                 ),
                 label: Text(
                   running
@@ -2992,15 +2997,7 @@ class _LanDiscoverySection extends StatelessWidget {
                 icon: const Icon(Icons.wifi_tethering),
                 label: Text(
                   loc.get('lan_discovery_start'),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontFamily: 'Microsoft YaHei UI',
-                    fontFamilyFallback: [
-                      'Microsoft YaHei',
-                      'Segoe UI',
-                      'Arial',
-                    ],
-                  ),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
               OutlinedButton.icon(
@@ -3008,15 +3005,7 @@ class _LanDiscoverySection extends StatelessWidget {
                 icon: const Icon(Icons.stop_circle_outlined),
                 label: Text(
                   loc.get('lan_discovery_stop'),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontFamily: 'Microsoft YaHei UI',
-                    fontFamilyFallback: [
-                      'Microsoft YaHei',
-                      'Segoe UI',
-                      'Arial',
-                    ],
-                  ),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
               OutlinedButton.icon(
@@ -3024,15 +3013,7 @@ class _LanDiscoverySection extends StatelessWidget {
                 icon: const Icon(Icons.sync),
                 label: Text(
                   loc.get('lan_discovery_refresh_peers'),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontFamily: 'Microsoft YaHei UI',
-                    fontFamilyFallback: [
-                      'Microsoft YaHei',
-                      'Segoe UI',
-                      'Arial',
-                    ],
-                  ),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
             ],
@@ -3073,8 +3054,8 @@ class _LanPeerRow extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        color: Concentric.well,
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3201,11 +3182,11 @@ class _PidPortDetectionSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final loc = Localization();
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(14),
+    return Ink(
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        color: Concentric.well,
+        borderRadius: Concentric.wellRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3257,7 +3238,7 @@ class _PidPortDetectionSection extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: InkWell(
                   onTap: controlsEnabled ? () => onSelected(candidate) : null,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: Concentric.wellRadius,
                   child: Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
@@ -3266,7 +3247,7 @@ class _PidPortDetectionSection extends StatelessWidget {
                             ? scheme.primary
                             : scheme.outlineVariant,
                       ),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: Concentric.wellRadius,
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3279,7 +3260,7 @@ class _PidPortDetectionSection extends StatelessWidget {
                               ? scheme.primary
                               : scheme.onSurfaceVariant,
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3446,7 +3427,6 @@ class _AdvancedBackendSettingsSection extends StatelessWidget {
                   decoration: InputDecoration(
                     labelText: loc.get('adapter_mode'),
                     isDense: true,
-                    border: const OutlineInputBorder(),
                   ),
                   items: [
                     DropdownMenuItem<_AdapterMode>(
@@ -3657,7 +3637,6 @@ class _Field extends StatelessWidget {
         hintText: hintText,
         helperText: helperText,
         isDense: true,
-        border: const OutlineInputBorder(),
       ),
     );
   }
@@ -3675,41 +3654,13 @@ class _HealthBadge extends StatelessWidget {
     final Color color;
     final String label;
     if (waitingForBackend) {
-      color = Colors.orange;
+      color = Concentric.warning;
       label = loc.get('status_reconnecting');
     } else {
-      color = health.isOnline ? Colors.teal : Colors.redAccent;
+      color = health.isOnline ? Concentric.ok : Concentric.danger;
       label = _backendHealthLabel(health);
     }
-    return Chip(
-      avatar: Icon(Icons.circle, size: 10, color: color),
-      label: Text(label),
-      visualDensity: VisualDensity.compact,
-    );
-  }
-}
-
-class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.error});
-
-  final BackendError error;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final loc = Localization();
-    final message = loc.get(error.message);
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer.withValues(alpha: 0.42),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        '${error.code}: $message',
-        style: TextStyle(color: scheme.onErrorContainer),
-      ),
-    );
+    return StatusChip(label: label, color: color);
   }
 }
 
@@ -3722,14 +3673,9 @@ class _Datum extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Container(
       width: 190,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
-      ),
+      padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         children: [
           Expanded(
@@ -3773,7 +3719,7 @@ class _LogList extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.32),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Concentric.wellRadius,
       ),
       child: events.isEmpty
           ? Text(
@@ -3797,8 +3743,8 @@ class _LogList extends StatelessWidget {
   }
 }
 
-class _TabChip extends StatelessWidget {
-  const _TabChip({
+class _RoomTab extends StatelessWidget {
+  const _RoomTab({
     required this.label,
     required this.selected,
     required this.onTap,
@@ -3810,29 +3756,29 @@ class _TabChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected
-              ? scheme.primaryContainer
-              : scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: selected ? scheme.primary : scheme.outlineVariant,
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: Concentric.controlRadius,
+        child: AnimatedContainer(
+          duration: Concentric.transition,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                width: 2,
+                color: selected ? Concentric.link : Colors.transparent,
+              ),
+            ),
           ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            color: selected
-                ? scheme.onPrimaryContainer
-                : scheme.onSurfaceVariant,
-            fontSize: 13,
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: selected ? Concentric.link : Concentric.muted,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            ),
           ),
         ),
       ),

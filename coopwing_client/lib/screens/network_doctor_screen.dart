@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../design/concentric.dart';
+
 import '../models/doctor_report.dart';
 import '../services/backend_client.dart';
 import '../services/localization.dart';
 import '../widgets/content_column_page.dart';
+import '../widgets/desktop.dart';
+import '../widgets/desktop_dialog.dart';
 import '../widgets/status_chip.dart';
 
 class NetworkDoctorScreen extends StatefulWidget {
@@ -17,6 +21,7 @@ class NetworkDoctorScreen extends StatefulWidget {
 
 class _NetworkDoctorScreenState extends State<NetworkDoctorScreen> {
   DoctorStatus _status = DoctorStatus.idle;
+  Object? _error;
   DoctorReport? _report;
   List<DoctorReport> _reports = const [];
 
@@ -27,18 +32,22 @@ class _NetworkDoctorScreenState extends State<NetworkDoctorScreen> {
   }
 
   Future<void> _loadReports() async {
-    final status = _doctorStatusFromBackendValue(
-      await widget.client.getDoctorStatus(),
-    );
-    final reports = await widget.client.getDoctorReports();
-    if (!mounted) {
-      return;
+    try {
+      final status = _doctorStatusFromBackendValue(
+        await widget.client.getDoctorStatus(),
+      );
+      final reports = await widget.client.getDoctorReports();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _status = status;
+        _reports = reports;
+        _report = reports.isEmpty ? null : reports.first;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
     }
-    setState(() {
-      _status = status;
-      _reports = reports;
-      _report = reports.isEmpty ? null : reports.first;
-    });
   }
 
   DoctorStatus _doctorStatusFromBackendValue(String value) {
@@ -49,17 +58,25 @@ class _NetworkDoctorScreenState extends State<NetworkDoctorScreen> {
   }
 
   Future<void> _run() async {
-    setState(() => _status = DoctorStatus.running);
+    setState(() {
+      _error = null;
+      _status = DoctorStatus.running;
+    });
     try {
       final report = await widget.client.runDoctor();
       final reports = await widget.client.getDoctorReports();
+      if (!mounted) return;
       setState(() {
         _report = report;
         _reports = reports;
         _status = DoctorStatus.completed;
       });
-    } catch (_) {
-      setState(() => _status = DoctorStatus.failed);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _status = DoctorStatus.failed;
+        _error = error;
+      });
     }
   }
 
@@ -75,10 +92,8 @@ class _NetworkDoctorScreenState extends State<NetworkDoctorScreen> {
   }
 
   void _placeholder(String action) {
-    final msg = Localization().language == Language.zh
-        ? '$action 在预览版 0.2 中仅为演示占位。'
-        : '$action is a placeholder in Preview 0.2.';
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    final msg = Localization().format('noticeUnavailable', {'action': action});
+    showSystemNotice(context, msg);
   }
 
   @override
@@ -87,214 +102,105 @@ class _NetworkDoctorScreenState extends State<NetworkDoctorScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          DesktopPageHeader(
+            title: Localization().get('doctor'),
+            subtitle:
+                '${Localization().get('disclaimer_5')} ${Localization().get('disclaimer_3')}',
+            trailing: StatusChip.doctor(_status),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 12,
             children: [
-              Expanded(
-                child: Text(
-                  Localization().get('doctor'),
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
+              FilledButton.icon(
+                onPressed: _status == DoctorStatus.running ? null : _run,
+                icon: const Icon(Icons.play_arrow),
+                label: Text(Localization().get('run_diagnostics')),
               ),
-              StatusChip.doctor(_status),
+              OutlinedButton.icon(
+                onPressed: _report == null ? null : _viewReport,
+                icon: const Icon(Icons.article_outlined),
+                label: Text(Localization().get('view_report')),
+              ),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    _placeholder(Localization().get('export_report')),
+                icon: const Icon(Icons.ios_share),
+                label: Text(Localization().get('export_report')),
+              ),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    _placeholder(Localization().get('open_diagnostics_folder')),
+                icon: const Icon(Icons.folder_open),
+                label: Text(Localization().get('open_diagnostics_folder')),
+              ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            '${Localization().get('disclaimer_5')} ${Localization().get('disclaimer_3')}',
-          ),
-          const SizedBox(height: 18),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _status == DoctorStatus.running ? null : _run,
-                    icon: const Icon(Icons.play_arrow),
-                    label: Text(
-                      Localization().get('run_diagnostics'),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontFamily: 'Microsoft YaHei UI',
-                        fontFamilyFallback: [
-                          'Microsoft YaHei',
-                          'Segoe UI',
-                          'Arial',
-                        ],
-                      ),
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _report == null ? null : _viewReport,
-                    icon: const Icon(Icons.article_outlined),
-                    label: Text(
-                      Localization().get('view_report'),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontFamily: 'Microsoft YaHei UI',
-                        fontFamilyFallback: [
-                          'Microsoft YaHei',
-                          'Segoe UI',
-                          'Arial',
-                        ],
-                      ),
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        _placeholder(Localization().get('export_report')),
-                    icon: const Icon(Icons.ios_share),
-                    label: Text(
-                      Localization().get('export_report'),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontFamily: 'Microsoft YaHei UI',
-                        fontFamilyFallback: [
-                          'Microsoft YaHei',
-                          'Segoe UI',
-                          'Arial',
-                        ],
-                      ),
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => _placeholder(
-                      Localization().get('open_diagnostics_folder'),
-                    ),
-                    icon: const Icon(Icons.folder_open),
-                    label: Text(
-                      Localization().get('open_diagnostics_folder'),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontFamily: 'Microsoft YaHei UI',
-                        fontFamilyFallback: [
-                          'Microsoft YaHei',
-                          'Segoe UI',
-                          'Arial',
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_status == DoctorStatus.failed) ...[
-            const SizedBox(height: 18),
-            Card(
-              color: Theme.of(context).colorScheme.errorContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.error_outline,
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          Localization().get('diagnostics_failed_title'),
-                          style: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onErrorContainer,
-                                fontWeight: FontWeight.bold,
-                              ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      Localization().get('diagnostics_failed_desc'),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '💡 ${Localization().get('meme_cat_cable')}',
-                      style: TextStyle(
-                        fontStyle: FontStyle.italic,
-                        color: Theme.of(context).colorScheme.error,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+          if (_error != null || _status == DoctorStatus.failed) ...[
+            const SizedBox(height: 16),
+            DesktopNotice(
+              _error == null
+                  ? Localization().get('diagnostics_failed_desc')
+                  : systemMessage(_error!),
             ),
           ],
-          const SizedBox(height: 18),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    Localization().get('last_report'),
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    _report?.summary ??
-                        Localization().get('no_diagnostics_report'),
-                  ),
-                  if (_report != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      '${Localization().language == Language.zh ? '创建时间' : 'Created'}: ${_report!.createdAt}',
-                      style: const TextStyle(fontFamily: 'monospace'),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${Localization().language == Language.zh ? '类型' : 'Type'}: ${_report!.reportType.backendValue}  ${Localization().language == Language.zh ? '文件' : 'File'}: ${_report!.filename}',
-                      style: const TextStyle(fontFamily: 'monospace'),
-                    ),
-                    if (_report!.zipPath == null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(Localization().get('no_zippath')),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              Localization().get('diagnostics_help'),
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
-              ),
-            ),
+          const Divider(height: 48),
+          DesktopSectionHeading(
+            Localization().get('last_report'),
+            icon: Icons.description_outlined,
           ),
           const SizedBox(height: 12),
-          _ReportsList(
-            reports: _reports,
-            onOpen: (report) {
-              setState(() => _report = report);
-              _viewReport();
-            },
+          Text(_report?.summary ?? Localization().get('no_diagnostics_report')),
+          if (_report != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              '${Localization().get('reportCreated')}: ${_report!.createdAt}',
+              style: const TextStyle(
+                fontFamily: Concentric.mono,
+                fontFamilyFallback: const ['Consolas', ...Concentric.fallbacks],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${Localization().get('reportType')}: ${_report!.reportType.backendValue}  ${Localization().get('reportFile')}: ${_report!.filename}',
+              style: const TextStyle(
+                fontFamily: Concentric.mono,
+                fontFamilyFallback: const ['Consolas', ...Concentric.fallbacks],
+              ),
+            ),
+            if (_report!.zipPath == null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(Localization().get('no_zippath')),
+              ),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            Localization().get('diagnostics_help'),
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: Concentric.sectionGap),
+          if (_reports.isNotEmpty)
+            _ReportsList(
+              reports: _reports,
+              onOpen: (report) {
+                setState(() => _report = report);
+                _viewReport();
+              },
+            ),
+          const SizedBox(height: 16),
           const _PrivacyNotice(),
         ],
       ),
     );
   }
 }
+
+String _reportSize(DoctorReport report) => report.sizeBytes == null
+    ? Localization().get('nicSafetyUnknown')
+    : Localization().format('reportBytes', {
+        'size': report.sizeBytes.toString(),
+      });
 
 class _ReportDialog extends StatelessWidget {
   const _ReportDialog({required this.report});
@@ -303,30 +209,16 @@ class _ReportDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = Localization();
     return Dialog(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760, maxHeight: 720),
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: Concentric.dialogPadding,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      Localization().get('diagnostics_report'),
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: Localization().get('close'),
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
+              DesktopDialogHeader(Localization().get('diagnostics_report')),
               Expanded(
                 child: SingleChildScrollView(
                   child: Column(
@@ -335,12 +227,13 @@ class _ReportDialog extends StatelessWidget {
                       _ReportSection(
                         title: Localization().get('report_metadata'),
                         items: [
-                          'filename: ${report.filename}',
-                          'created_at: ${report.createdAt.toIso8601String()}',
-                          'size_bytes: ${report.sizeBytes?.toString() ?? 'unknown'}',
-                          'report_type: ${report.reportType.backendValue}',
-                          'summary_path: ${report.summaryPath}',
-                          'zip_path: ${report.zipPath ?? '(none)'}',
+                          '${loc.get('reportFile')}: ${report.filename}',
+                          '${loc.get('reportCreated')}: ${report.createdAt.toLocal()}',
+                          '${loc.get('reportSize')}: ${_reportSize(report)}',
+                          '${loc.get('reportType')}: ${report.reportType.backendValue}',
+                          '${loc.get('reportSummaryPath')}: ${report.summaryPath}',
+                          if (report.zipPath != null)
+                            '${loc.get('reportZipPath')}: ${report.zipPath}',
                         ],
                       ),
                       _ReportSection(
@@ -383,20 +276,19 @@ class _ReportsList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DesktopSectionHeading(
+          Localization().get('report_history'),
+          icon: Icons.history_rounded,
+        ),
+        const SizedBox(height: 12),
+        DesktopGroup(
           children: [
-            Text(
-              Localization().get('report_history'),
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 10),
             for (final report in reports.take(3))
               ListTile(
-                contentPadding: EdgeInsets.zero,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                 leading: Icon(
                   report.reportType == ReportType.zip
                       ? Icons.folder_zip
@@ -404,7 +296,7 @@ class _ReportsList extends StatelessWidget {
                 ),
                 title: Text(report.filename),
                 subtitle: Text(
-                  '${report.reportType.backendValue} - ${report.sizeBytes?.toString() ?? 'unknown'} bytes',
+                  '${report.reportType.backendValue} - ${_reportSize(report)}',
                 ),
                 trailing: TextButton(
                   onPressed: () => onOpen(report),
@@ -413,7 +305,7 @@ class _ReportsList extends StatelessWidget {
               ),
           ],
         ),
-      ),
+      ],
     );
   }
 }
@@ -426,21 +318,19 @@ class _ReportSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            for (final item in items)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Text(item),
-              ),
-          ],
-        ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          for (final item in items)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Text(item),
+            ),
+        ],
       ),
     );
   }
@@ -451,15 +341,21 @@ class _PrivacyNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: scheme.secondaryContainer.withValues(alpha: 0.3),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: scheme.secondary.withValues(alpha: 0.35)),
-      ),
-      child: Text(Localization().get('disclaimer_4')),
+    return Row(
+      children: [
+        const Icon(
+          Icons.privacy_tip_outlined,
+          size: 16,
+          color: Concentric.muted,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            Localization().get('disclaimer_4'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      ],
     );
   }
 }

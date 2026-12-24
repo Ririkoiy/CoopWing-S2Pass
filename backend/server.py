@@ -79,7 +79,7 @@ from secondary_ip_manager import (
 )
 
 _START_TIME = time.time()
-_VERSION = "0.6.0"
+_VERSION = "0.6.1"
 _UNMANAGED_SECONDARY_REASON = (
     "secondary_ip_present_without_current_session_marker"
 )

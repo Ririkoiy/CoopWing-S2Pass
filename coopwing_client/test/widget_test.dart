@@ -94,54 +94,66 @@ void main() {
     expect(selected, same(mockClient));
   });
 
-  testWidgets('v0.6 Preview shell renders Bundle dashboard', (tester) async {
-    Localization().setLanguage(Language.en);
-    await tester.pumpWidget(const S2PassPreviewApp());
-    await tester.pumpAndSettle();
+  testWidgets(
+    'Home prioritizes room shortcuts and keeps technical notes in About',
+    (tester) async {
+      Localization().setLanguage(Language.en);
+      await tester.pumpWidget(const S2PassPreviewApp());
+      await tester.pumpAndSettle();
+      expect(find.text('Co-opWinG'), findsOneWidget);
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.text('合翼卫？卫什么啊？何意味啊。'), findsOneWidget);
+      expect(find.text('Create Room'), findsOneWidget);
+      expect(find.text('Join Room'), findsOneWidget);
+      expect(find.text('My Games'), findsWidgets);
+      expect(find.text('View all'), findsOneWidget);
+      expect(find.text('Open'), findsNothing);
+      expect(find.textContaining('Generic TCP+UDP Bundle'), findsNothing);
+      expect(
+        find.textContaining('LAN room visibility is not guaranteed'),
+        findsNothing,
+      );
+      expect(
+        find.byTooltip(Localization().get('home_short_warning')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('v0.4 Preview'), findsNothing);
+      await tester.tap(find.byKey(const Key('nav-5')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Generic TCP+UDP Bundle'), findsWidgets);
+    },
+  );
 
-    expect(find.text('Co-opWinG'), findsWidgets);
-    expect(
-      find.text('Co-opWinG v0.6 Preview / Generic TCP+UDP Bundle'),
-      findsWidgets,
-    );
-    expect(find.textContaining('Version:'), findsNothing);
-    expect(find.byType(Image), findsWidgets);
-    expect(find.text('中文名可能是合翼卫？ 卫什么啊，何意味啊。'), findsOneWidget);
-    expect(find.text('My Games'), findsWidgets);
-    expect(find.text('Network Doctor'), findsNothing);
-    expect(find.textContaining('Generic UDP relay'), findsNothing);
-    expect(find.textContaining('does not support TCP'), findsNothing);
-    expect(find.textContaining('v0.3'), findsNothing);
-    expect(
-      find.textContaining('LAN room visibility is not guaranteed'),
-      findsOneWidget,
-    );
-    expect(find.textContaining('relay-only multi-peer'), findsWidgets);
-    expect(find.text('Add Game / Port Detection'), findsOneWidget);
-    expect(find.textContaining('candidate TCP/UDP ports'), findsOneWidget);
-    expect(
-      find.text('Create or join a relay-only multi-peer room.'),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining(
-        'Create or join a v0.6 Preview room through the local backend',
-      ),
-      findsOneWidget,
-    );
-    expect(find.textContaining('v0.4 Preview'), findsNothing);
-  });
+  testWidgets(
+    'Home shortcuts open the requested localized form, including repeated visits',
+    (tester) async {
+      Localization().setLanguage(Language.zh);
+      await tester.pumpWidget(const S2PassPreviewApp());
+      await tester.pumpAndSettle();
+      expect(find.text('今天想和谁一起玩？'), findsOneWidget);
+      expect(find.textContaining('通过本地后端创建或加入 v0.6.1 Preview 房间'), findsNothing);
+      Future<void> press(Finder target) async {
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
 
-  testWidgets('Room Connection v0.6 Preview copy is localized in Chinese', (
-    tester,
-  ) async {
-    Localization().setLanguage(Language.zh);
-    await tester.pumpWidget(const S2PassPreviewApp());
-    await tester.pumpAndSettle();
-
-    expect(find.textContaining('通过本地后端创建或加入 v0.6 Preview 房间'), findsOneWidget);
-    expect(find.textContaining('v0.4 Preview'), findsNothing);
-  });
+      await press(find.byKey(const Key('home-join')));
+      expect(find.byKey(const Key('join-room-id-field')), findsOneWidget);
+      expect(
+        find.textContaining('通过本地后端创建或加入 v0.6.1 Preview 房间'),
+        findsOneWidget,
+      );
+      await press(find.text('创建房间').first);
+      await press(find.text('高级'));
+      await press(find.byKey(const Key('nav-0')));
+      await press(find.byKey(const Key('home-join')));
+      expect(find.byKey(const Key('join-room-id-field')), findsOneWidget);
+      await press(find.byKey(const Key('nav-0')));
+      await press(find.byKey(const Key('home-create')));
+      expect(find.byKey(const Key('create-game-port-field')), findsOneWidget);
+    },
+  );
 
   testWidgets('My Games add form fills defaults from exe path', (tester) async {
     Localization().setLanguage(Language.en);
@@ -807,7 +819,7 @@ void main() {
     expect(best, isNull);
   });
 
-  testWidgets('Doctor Settings and About copy reflects v0.6 Bundle scope', (
+  testWidgets('Doctor Settings and About copy reflects v0.6.1 Bundle scope', (
     tester,
   ) async {
     Localization().setLanguage(Language.en);
@@ -838,7 +850,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Generic UDP relay validation'), findsNothing);
     expect(find.textContaining('does not support TCP'), findsNothing);
-    expect(find.textContaining('Co-opWinG v0.6 Preview'), findsWidgets);
+    expect(find.textContaining('Co-opWinG v0.6.1 Preview'), findsWidgets);
     expect(find.textContaining('Generic TCP+UDP Bundle'), findsWidgets);
     expect(
       find.textContaining(
